@@ -1,0 +1,185 @@
+"""Deterministic zero-LLM fast router for common desktop commands."""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass
+
+from ..config import Platform
+from ..dsl import ActionNode
+
+REPEAT_WINDOW_SECONDS = 15.0
+SCROLL_STEP_PX = 140
+DEFAULT_SCROLL_STEPS = 3
+
+_KNOWN_BROWSERS = frozenset(
+    {
+        "chrome",
+        "google chrome",
+        "edge",
+        "microsoft edge",
+        "msedge",
+        "firefox",
+        "mozilla firefox",
+        "safari",
+        "brave",
+        "brave browser",
+        "arc",
+        "opera",
+        "vivaldi",
+        "chromium",
+        "zen",
+    }
+)
+_POLITE_LEAD = re.compile(r"^(?:please|hey|can you|could you)\s+", re.I)
+_TRAILING_PUNCT = re.compile(r"[.!?]+$")
+_MULTI_CLAUSE = re.compile(r"\b(?:and|then|after|before|until|because|if)\b|[,;]", re.I)
+_SCROLL_RE = re.compile(r"^scroll\s+(up|down)(?:\s+(\d{1,2}))?$", re.I)
+_PAGE_SCROLL_RE = re.compile(r"^page\s+(up|down)$", re.I)
+_OPEN_RE = re.compile(r"^open\s+(.+)$", re.I)
+_TYPE_RE = re.compile(r"^type\s+(.+)$", re.I)
+_CLICK_RE = re.compile(r"^(?:(double|right)\s+)?click$", re.I)
+_DOMAIN_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|ai|app|gov|edu|in|co)(?:/\S*)?$", re.I)
+
+
+@dataclass
+class RouterState:
+    last_scroll_ts: float = 0.0
+    last_scroll_dy: int = 0
+
+
+def is_known_browser(app_name: str | None) -> bool:
+    if not app_name:
+        return False
+    norm = app_name.strip().lower().removesuffix(".exe").strip()
+    return norm in _KNOWN_BROWSERS
+
+
+def _primary_mod(platform: Platform) -> str:
+    return "cmd" if platform == Platform.MACOS else "ctrl"
+
+
+def _quote(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def route_instant(
+    text: str,
+    *,
+    platform: Platform,
+    pointer_xy: tuple[int, int] = (960, 540),
+    active_app: str | None = None,
+    state: RouterState | None = None,
+    now: float | None = None,
+) -> ActionNode | None:
+    """Match a short unambiguous request into an ActionNode without calling any LLM."""
+    if not isinstance(text, str) or "\n" in text.strip():
+        return None
+    s = text.strip()
+    while (m := _POLITE_LEAD.match(s)) is not None:
+        s = s[m.end() :]
+    s = _TRAILING_PUNCT.sub("", s).strip()
+    if not s:
+        return None
+
+    low = s.lower()
+    px, py = pointer_xy
+    ts = time.monotonic() if now is None else now
+    mod = _primary_mod(platform)
+
+    # Repeat last scroll within the rolling window.
+    if low in {"again", "more", "keep scrolling"} and state is not None:
+        if state.last_scroll_dy != 0 and (ts - state.last_scroll_ts) <= REPEAT_WINDOW_SECONDS:
+            return ActionNode(
+                verb="wheel",
+                args={"x": px, "y": py, "dx": 0, "dy": state.last_scroll_dy},
+                raw=f"wheel {px} {py} 0 {state.last_scroll_dy}",
+                line_index=0,
+            )
+        return None
+
+    if low in {"a little more", "scroll a bit more"} and state is not None:
+        if state.last_scroll_dy != 0 and (ts - state.last_scroll_ts) <= REPEAT_WINDOW_SECONDS:
+            half = int(state.last_scroll_dy / 2) or (1 if state.last_scroll_dy > 0 else -1)
+            return ActionNode(
+                verb="wheel",
+                args={"x": px, "y": py, "dx": 0, "dy": half},
+                raw=f"wheel {px} {py} 0 {half}",
+                line_index=0,
+            )
+        return None
+
+    if (m := _SCROLL_RE.match(s)) is not None:
+        direction = m.group(1).lower()
+        steps = max(1, min(30, int(m.group(2)) if m.group(2) else DEFAULT_SCROLL_STEPS))
+        dy = steps * SCROLL_STEP_PX * (1 if direction == "down" else -1)
+        if state is not None:
+            state.last_scroll_ts = ts
+            state.last_scroll_dy = dy
+        return ActionNode(
+            verb="wheel",
+            args={"x": px, "y": py, "dx": 0, "dy": dy},
+            raw=f"wheel {px} {py} 0 {dy}",
+            line_index=0,
+        )
+
+    if (m := _PAGE_SCROLL_RE.match(s)) is not None:
+        key = "pgdn" if m.group(1).lower() == "down" else "pgup"
+        return ActionNode(verb="chord", args={"keys": [key]}, raw=f"chord {key}", line_index=0)
+
+    if (m := _CLICK_RE.match(s)) is not None:
+        kind = (m.group(1) or "").lower()
+        button = "secondary" if kind == "right" else "primary"
+        count = 2 if kind == "double" else 1
+        raw = f"pointer_tap {px} {py} {button}" + (f" x{count}" if count > 1 else "")
+        return ActionNode(
+            verb="pointer_tap",
+            args={"x": px, "y": py, "button": button, "count": count},
+            raw=raw,
+            line_index=0,
+        )
+
+    # Global safe editing / view shortcuts.
+    global_map: dict[str, list[str]] = {
+        "undo": [mod, "z"],
+        "zoom in": [mod, "="],
+        "zoom out": [mod, "-"],
+        "next tab": ["ctrl", "tab"],
+        "previous tab": ["ctrl", "shift", "tab"],
+    }
+    if low in global_map:
+        keys = global_map[low]
+        return ActionNode(verb="chord", args={"keys": keys}, raw=f"chord {'+'.join(keys)}", line_index=0)
+
+    # Browser-scoped shortcuts: fall through to LLM in non-browser apps.
+    browser_map: dict[str, list[str]] = {
+        "new tab": [mod, "t"],
+        "reload": [mod, "r"],
+        "refresh": [mod, "r"],
+        "find": [mod, "f"],
+        "go back": ["cmd", "["] if platform == Platform.MACOS else ["alt", "left"],
+        "go forward": ["cmd", "]"] if platform == Platform.MACOS else ["alt", "right"],
+    }
+    if low in browser_map and is_known_browser(active_app):
+        keys = browser_map[low]
+        return ActionNode(verb="chord", args={"keys": keys}, raw=f"chord {'+'.join(keys)}", line_index=0)
+
+    if (m := _TYPE_RE.match(s)) is not None:
+        body = m.group(1).strip()
+        if len(body) >= 2 and body[0] == body[-1] and body[0] in {'"', "'"}:
+            body = body[1:-1]
+        elif _MULTI_CLAUSE.search(body):
+            return None
+        return ActionNode(verb="input", args={"text": body}, raw=f"input {_quote(body)}", line_index=0)
+
+    if (m := _OPEN_RE.match(s)) is not None:
+        target = m.group(1).strip()
+        if _MULTI_CLAUSE.search(target) or len(target) > 120:
+            return None
+        if _DOMAIN_RE.match(target):
+            target = f"https://{target}"
+        return ActionNode(verb="launch", args={"text": target}, raw=f"launch {_quote(target)}", line_index=0)
+
+    return None

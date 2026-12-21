@@ -1,0 +1,95 @@
+{
+  "valid": [
+    {
+      "name": "session_open_windows_silent",
+      "envelope": {
+        "op": "session.open",
+        "seq": 1,
+        "sid": "sess-001",
+        "ts_ms": 1700000000000,
+        "payload": {
+          "platform": "windows",
+          "mode": "silent",
+          "scope": "app_only",
+          "target_app": "notepad.exe",
+          "target_pid": 4321,
+          "capabilities": ["accessibility", "overlay_draw", "app_launch"],
+          "client_nonce": "a1b2c3d4e5f60718",
+          "client_proof": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }
+      }
+    },
+    {
+      "name": "action_dispatch_fill",
+      "envelope": {
+        "op": "action.dispatch",
+        "seq": 2,
+        "sid": "sess-001",
+        "ts_ms": 1700000000120,
+        "payload": {
+          "action_id": "act-01",
+          "verb": "fill",
+          "args": { "element_id": 4, "text": "hello world" },
+          "simulate": true,
+          "snapshot_id": "snap-1"
+        }
+      }
+    },
+    {
+      "name": "emergency_stop_double_escape",
+      "envelope": {
+        "op": "emergency.stop",
+        "seq": 3,
+        "sid": "sess-001",
+        "ts_ms": 1700000000500,
+        "payload": {
+          "reason": "double_escape",
+          "released_inputs": ["ctrl", "primary_mouse"]
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "unknown_op",
+      "reason": "op must be in v1 enum",
+      "envelope": {
+        "op": "system.exec_raw",
+        "seq": 1,
+        "sid": "sess-001",
+        "ts_ms": 1,
+        "payload": {}
+      }
+    },
+    {
+      "name": "extra_top_level_field",
+      "reason": "additionalProperties is false",
+      "envelope": {
+        "op": "user.prompt",
+        "seq": 1,
+        "sid": "sess-001",
+        "ts_ms": 1,
+        "payload": { "text": "hi", "source": "typed" },
+        "extra": true
+      }
+    },
+    {
+      "name": "bad_proof_length",
+      "reason": "client_proof must be 64 hex chars",
+      "envelope": {
+        "op": "session.open",
+        "seq": 1,
+        "sid": "sess-001",
+        "ts_ms": 1,
+        "payload": {
+          "platform": "macos",
+          "mode": "simulate",
+          "scope": "display",
+          "capabilities": [],
+          "client_nonce": "0123456789abcdef",
+          "client_proof": "short"
+        }
+      }
+    }
+  ]
+}

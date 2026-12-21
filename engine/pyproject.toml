@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=75.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deskpilot-engine"
+version = "0.1.0"
+description = "Clean-room cross-platform orchestration engine for DeskPilot real-time desktop automation."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+# Runtime networking & vision extras installed for M2+ live orchestration.
+live = [
+  "httpx>=0.28,<1.0",
+  "websockets>=14.0,<16.0",
+  "pillow>=11.0,<14.0",
+]
+dev = [
+  "pytest>=8.3",
+  "ruff>=0.8",
+  "mypy>=1.13",
+  "coverage>=7.6",
+]
+
+[project.scripts]
+deskpilot-engine = "deskpilot_engine.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src/deskpilot_engine"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["deskpilot_engine"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true

@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/runtime-core",
+    "crates/adapter-windows",
+    "crates/adapter-macos",
+    "crates/adapter-linux",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "LicenseRef-Proprietary"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = "deny"

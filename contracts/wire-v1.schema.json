@@ -1,0 +1,289 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:deskpilot:wire:v1",
+  "title": "DeskPilot Wire Protocol v1",
+  "description": "Strict single-source-of-truth JSON Schema for communication between DeskPilot Native Runtime and Orchestration Engine.",
+  "x-transport": {
+    "defaultUrl": "ws://127.0.0.1:9420/ws/session",
+    "loopbackOnlyByDefault": true,
+    "authScheme": "hmac-sha256-mutual-nonce"
+  },
+  "x-binary-header": {
+    "struct": ">BBHIQ",
+    "sizeBytes": 16,
+    "version": 1,
+    "kinds": {
+      "1": "frame_jpeg",
+      "2": "audio_pcm16_mono",
+      "3": "crop_jpeg"
+    },
+    "flags": {
+      "1": "app_only_masked",
+      "2": "heartbeat",
+      "4": "speech_active"
+    },
+    "maxPayloadBytes": 16777216
+  },
+  "x-modes": ["simulate", "silent", "control", "coach"],
+  "x-scopes": ["display", "app_only"],
+  "x-platforms": ["windows", "macos", "linux"],
+  "x-capabilities": [
+    "accessibility",
+    "overlay_draw",
+    "app_launch",
+    "voice_in",
+    "voice_out",
+    "live_duplex",
+    "workflows"
+  ],
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["op", "seq", "sid", "ts_ms", "payload"],
+  "properties": {
+    "op": {
+      "type": "string",
+      "enum": [
+        "session.open",
+        "session.ready",
+        "session.mode",
+        "session.close",
+        "runtime.state",
+        "runtime.elements",
+        "runtime.consent",
+        "user.prompt",
+        "user.voice_end",
+        "action.dispatch",
+        "action.ack",
+        "action.reject",
+        "approval.ask",
+        "approval.answer",
+        "overlay.status",
+        "overlay.draw",
+        "overlay.clear",
+        "workflow.register",
+        "workflow.candidate",
+        "job.status",
+        "emergency.stop",
+        "protocol.error"
+      ]
+    },
+    "seq": { "type": "integer", "minimum": 0 },
+    "sid": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "ts_ms": { "type": "number", "minimum": 0 },
+    "payload": { "type": "object" }
+  },
+  "$defs": {
+    "SessionOpen": {
+      "x-op": "session.open",
+      "x-direction": "runtime-to-engine",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["platform", "mode", "scope", "capabilities", "client_nonce", "client_proof"],
+      "properties": {
+        "platform": { "type": "string", "enum": ["windows", "macos", "linux"] },
+        "mode": { "type": "string", "enum": ["simulate", "silent", "control", "coach"] },
+        "scope": { "type": "string", "enum": ["display", "app_only"] },
+        "target_app": { "type": ["string", "null"] },
+        "target_pid": { "type": ["integer", "null"], "minimum": 1 },
+        "capabilities": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "client_nonce": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "client_proof": { "type": "string", "minLength": 64, "maxLength": 64 }
+      }
+    },
+    "SessionReady": {
+      "x-op": "session.ready",
+      "x-direction": "engine-to-runtime",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "scope", "engine_proof", "egress_services", "workflows_enabled"],
+      "properties": {
+        "mode": { "type": "string", "enum": ["simulate", "silent", "control", "coach"] },
+        "scope": { "type": "string", "enum": ["display", "app_only"] },
+        "engine_proof": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "egress_services": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "workflows_enabled": { "type": "boolean" }
+      }
+    },
+    "ElementItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "role", "bounds", "enabled", "focused"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 240 },
+        "placeholder": { "type": "string", "maxLength": 240 },
+        "tooltip": { "type": "string", "maxLength": 240 },
+        "dialog_context": { "type": "string", "maxLength": 500 },
+        "enabled": { "type": "boolean" },
+        "focused": { "type": "boolean" },
+        "bounds": {
+          "type": "array",
+          "prefixItems": [
+            { "type": "number" },
+            { "type": "number" },
+            { "type": "number", "minimum": 0 },
+            { "type": "number", "minimum": 0 }
+          ],
+          "minItems": 4,
+          "maxItems": 4
+        }
+      }
+    },
+    "RuntimeElements": {
+      "x-op": "runtime.elements",
+      "x-direction": "runtime-to-engine",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["snapshot_id", "frame_width", "frame_height", "elements"],
+      "properties": {
+        "snapshot_id": { "type": "string", "minLength": 1 },
+        "frame_width": { "type": "integer", "minimum": 1 },
+        "frame_height": { "type": "integer", "minimum": 1 },
+        "elements": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ElementItem" }
+        }
+      }
+    },
+    "UserPrompt": {
+      "x-op": "user.prompt",
+      "x-direction": "runtime-to-engine",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "source"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "source": { "type": "string", "enum": ["typed", "voice", "workflow"] },
+        "workflow_only": { "type": "boolean" }
+      }
+    },
+    "ActionDispatch": {
+      "x-op": "action.dispatch",
+      "x-direction": "engine-to-runtime",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id", "verb", "args", "simulate"],
+      "properties": {
+        "action_id": { "type": "string", "minLength": 1 },
+        "verb": {
+          "type": "string",
+          "enum": [
+            "tap",
+            "fill",
+            "select",
+            "pointer_move",
+            "pointer_tap",
+            "pointer_drag",
+            "wheel",
+            "input",
+            "chord",
+            "key_hold",
+            "key_up",
+            "pause",
+            "launch",
+            "zoom_region",
+            "capture_copy"
+          ]
+        },
+        "args": { "type": "object" },
+        "simulate": { "type": "boolean" },
+        "snapshot_id": { "type": ["string", "null"] }
+      }
+    },
+    "ActionAck": {
+      "x-op": "action.ack",
+      "x-direction": "runtime-to-engine",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id", "ok", "elapsed_ms"],
+      "properties": {
+        "action_id": { "type": "string", "minLength": 1 },
+        "ok": { "type": "boolean" },
+        "elapsed_ms": { "type": "number", "minimum": 0 },
+        "detail": { "type": "string", "maxLength": 500 }
+      }
+    },
+    "ActionReject": {
+      "x-op": "action.reject",
+      "x-direction": "runtime-to-engine",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id", "code", "reason"],
+      "properties": {
+        "action_id": { "type": "string", "minLength": 1 },
+        "code": {
+          "type": "string",
+          "enum": [
+            "mode_forbidden",
+            "element_stale",
+            "secure_field",
+            "scope_violation",
+            "invalid_args",
+            "emergency_active",
+            "os_denied"
+          ]
+        },
+        "reason": { "type": "string", "maxLength": 500 }
+      }
+    },
+    "ApprovalAsk": {
+      "x-op": "approval.ask",
+      "x-direction": "engine-to-runtime",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["approval_id", "summary", "reason", "timeout_s"],
+      "properties": {
+        "approval_id": { "type": "string", "minLength": 1 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "timeout_s": { "type": "integer", "minimum": 5, "maximum": 120 },
+        "target_bounds": {
+          "type": ["array", "null"],
+          "prefixItems": [
+            { "type": "number" },
+            { "type": "number" },
+            { "type": "number", "minimum": 0 },
+            { "type": "number", "minimum": 0 }
+          ],
+          "minItems": 4,
+          "maxItems": 4
+        }
+      }
+    },
+    "ApprovalAnswer": {
+      "x-op": "approval.answer",
+      "x-direction": "runtime-to-engine",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["approval_id", "approved"],
+      "properties": {
+        "approval_id": { "type": "string", "minLength": 1 },
+        "approved": { "type": "boolean" }
+      }
+    },
+    "EmergencyStop": {
+      "x-op": "emergency.stop",
+      "x-direction": "runtime-to-engine",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason", "released_inputs"],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": ["double_escape", "user_takeover", "hook_lost", "user_button"]
+        },
+        "released_inputs": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}

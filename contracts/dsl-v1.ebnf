@@ -1,0 +1,58 @@
+(* DeskPilot Action DSL v1 — Formal Clean-Room Grammar *)
+
+program        = { line , newline } ;
+line           = ws , ( element_cmd | pointer_cmd | key_cmd | system_cmd | coach_cmd | meta_cmd ) , ws ;
+
+element_cmd    = "tap" , ws , element_ref
+               | "fill" , ws , element_ref , ws , quoted_str
+               | "select" , ws , element_ref ;
+
+pointer_cmd    = "pointer_move" , ws , int , ws , int
+               | "pointer_tap" , ws , int , ws , int , [ ws , button ] , [ ws , repeat_count ]
+               | "pointer_drag" , ws , int , ws , int , ws , int , ws , int
+               | "wheel" , ws , int , ws , int , ws , signed_int , ws , signed_int ;
+
+key_cmd        = "input" , ws , quoted_str
+               | "chord" , ws , key_combo
+               | "key_hold" , ws , key_name
+               | "key_up" , ws , key_name ;
+
+system_cmd     = "pause" , ws , int
+               | "launch" , ws , quoted_str
+               | "zoom_region" , ws , int , ws , int , ws , int , ws , int
+               | "capture_copy" , ws , int , ws , int , ws , int , ws , int
+               | "ground" , ws , quoted_str ;
+
+coach_cmd      = "marker" , ws , ( element_ref | coord_pair ) , [ ws , quoted_str ]
+               | "ring" , ws , int , ws , int , ws , int
+               | "link" , ws , int , ws , int , ws , int , ws , int
+               | "shade" , ws , int , ws , int , ws , int , ws , int
+               | "box" , ws , int , ws , int , ws , int , ws , int , [ ws , quoted_str ]
+               | "ellipse" , ws , int , ws , int , ws , int , ws , int
+               | "step_badge" , ws , int , ws , ( element_ref | coord_pair ) , [ ws , quoted_str ]
+               | "card" , ws , quoted_str
+               | "wipe" ;
+
+meta_cmd       = "reply" , ws , quoted_str
+               | "complete" , ws , quoted_str
+               | "memo" , ws , quoted_str ;
+
+element_ref    = "@" , positive_int ;
+coord_pair     = int , ws , int ;
+button         = "primary" | "secondary" | "middle" ;
+repeat_count   = "x" , positive_int ;
+key_combo      = key_name , { "+" , key_name } ;
+key_name       = letter | digit | named_key ;
+named_key      = "ctrl" | "shift" | "alt" | "meta" | "cmd" | "win" | "super"
+               | "enter" | "esc" | "tab" | "space" | "backspace" | "delete"
+               | "home" | "end" | "pgup" | "pgdn" | "up" | "down" | "left" | "right"
+               | "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11" | "f12" ;
+
+(* Notes:
+   1. Lines are dispatched incrementally the instant their newline arrives.
+   2. `coach` mode permits ONLY `coach_cmd`, `meta_cmd`, `pause`, and `zoom_region`.
+   3. Element references MUST resolve to the current turn's accessibility snapshot;
+      unknown or secure-field IDs are rejected before dispatch.
+   4. Coordinates are frame pixels unless the session explicitly configures `norm1000`.
+   5. Max limits: input <= 2000 chars, pause <= 10000 ms, label <= 120 chars, element_id <= 100000.
+*)
