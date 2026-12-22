@@ -61,8 +61,10 @@ async def run_session(
     target_app: str | None,
     prompt: str | None,
     auto_deny: bool = True,
+    auto_approve_close: bool = False,
     accept_consent: bool = False,
     frame_interval_s: float = 0.5,
+    on_agent_reply: object | None = None,
 ) -> int:
     enable_per_monitor_dpi_awareness()
     bound_proc = None
@@ -129,6 +131,8 @@ async def run_session(
         executor.update_elements(els)
         executor.secure_regions = sec_regions
         snap_seq += 1
+        preview_names = [str(e.get("name", "")) for e in els if e.get("name")][:6]
+        print(f"ui_snapshot=#{snap_seq} elements={len(els)} sample={preview_names}")
         await send_op(
             "runtime.elements",
             {
@@ -239,20 +243,34 @@ async def run_session(
                 break
             env = json.loads(str(msg[1]))
             op = env.get("op")
-            if op == "action.dispatch":
+            if op == "overlay.status":
+                msg_text = str(env.get("payload", {}).get("text", "")).strip()
+                if msg_text:
+                    print(f"agent_says={msg_text}")
+                    if callable(on_agent_reply):
+                        on_agent_reply(msg_text)
+            elif op == "action.dispatch":
                 if stop_flag.is_set():
                     break
                 p = env["payload"]
                 ack = await asyncio.to_thread(executor.execute, p["verb"], p["args"], simulate=bool(p["simulate"]))
                 await send_op("action.ack", {"action_id": p["action_id"], **ack})
-                # Refresh UIA tree after mutating action so the next planner turn sees fresh UI state (C1/H4).
+                # Give newly launched apps / close confirmation popups a moment to render before UIA snapshot.
+                if ack.get("ok") and p["verb"] == "launch":
+                    await asyncio.sleep(1.2)
+                elif ack.get("ok") and p["verb"] == "close_app":
+                    await asyncio.sleep(0.6)
                 if ack.get("ok") and p["verb"] in {"tap", "fill", "select", "pointer_tap", "launch", "close_app", "chord"}:
                     await _send_element_snapshot()
             elif op == "approval.ask":
                 p = env["payload"]
+                summary_str = str(p.get("summary", ""))
                 approved = False
-                if not auto_deny:
-                    ans = input(f"APPROVE '{p['summary']}' ({p['reason']})? [y/N]: ").strip().lower()
+                if auto_approve_close and summary_str.startswith("close_app "):
+                    approved = True
+                    print(f"auto_approved={summary_str} (graceful WM_CLOSE)")
+                elif not auto_deny:
+                    ans = input(f"APPROVE '{summary_str}' ({p['reason']})? [y/N]: ").strip().lower()
                     approved = ans == "y"
                 await send_op("approval.answer", {"approval_id": p["approval_id"], "approved": approved})
             elif op == "job.status":
@@ -291,6 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--text", default=None)
     parser.add_argument("--yes", action="store_true", help="Accept listed hosted egress services")
     parser.add_argument("--interactive-approve", action="store_true")
+    parser.add_argument("--approve-close", action="store_true", help="Auto-approve graceful close_app (WM_CLOSE)")
     args = parser.parse_args(argv)
 
     if args.doctor:
@@ -310,6 +329,7 @@ def main(argv: list[str] | None = None) -> int:
             target_app=args.target_app,
             prompt=args.text,
             auto_deny=not args.interactive_approve,
+            auto_approve_close=args.approve_close,
             accept_consent=args.yes,
         )
     )

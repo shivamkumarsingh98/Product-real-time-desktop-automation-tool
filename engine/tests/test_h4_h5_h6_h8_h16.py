@@ -153,6 +153,78 @@ class PointerAndLocalVisionWireTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await peer.close()
 
+    async def test_no_fake_completion_on_denied_action_and_reply_forwarded(self) -> None:
+        from deskpilot_engine.config import EngineSettings, ExecutionMode, Platform
+        from deskpilot_engine.planner import PlannerLoop
+
+        replies: list[str] = []
+
+        async def _dispatch(_aid: str, _node: Any, _sim: bool) -> dict[str, Any]:
+            return {"ok": True}
+
+        async def _deny(_aid: str, _node: Any, _v: Any) -> bool:
+            return False
+
+        async def _reply(msg: str) -> None:
+            replies.append(msg)
+
+        loop = PlannerLoop(
+            provider=ScriptedDemoProvider(
+                scripted_lines=[
+                    'reply "Which Chrome profile should I open?"',
+                    'close_app "notepad"',
+                    'complete "Closed Notepad as requested."',
+                ]
+            ),
+            settings=EngineSettings(default_mode=ExecutionMode.CONTROL, max_turns=2),
+            platform=Platform.WINDOWS,
+            mode=ExecutionMode.CONTROL,
+            dispatch_fn=_dispatch,
+            approval_fn=_deny,
+            reply_fn=_reply,
+        )
+        rep = await loop.run("close notepad", elements=[])
+        self.assertEqual(rep.status, "denied")
+        self.assertEqual(rep.executed, 0)
+        self.assertEqual(rep.denied, 1)
+        self.assertNotIn("Closed Notepad", rep.summary)
+        self.assertEqual(replies, ["Which Chrome profile should I open?"])
+
+    async def test_no_vision_env_sets_needs_vision_false(self) -> None:
+        import os
+
+        os.environ["DESKPILOT_NO_VISION"] = "1"
+        try:
+            token = generate_owner_token()
+            coord = SessionCoordinator(owner_token=token, provider=ScriptedDemoProvider(name="openai-compatible:gpt-oss"))
+            server, port = await start_ws_server("127.0.0.1", 0, coord.handle_peer)
+            async with server:
+                peer = await connect_ws_client("127.0.0.1", port)
+                try:
+                    nonce = generate_nonce()
+                    await peer.send_text(
+                        Envelope(
+                            op="session.open",
+                            seq=1,
+                            sid="s-nv",
+                            ts_ms=1000.0,
+                            payload={
+                                "platform": "windows",
+                                "mode": "control",
+                                "scope": "display",
+                                "capabilities": [],
+                                "client_nonce": nonce,
+                                "client_proof": client_proof(token, nonce),
+                            },
+                        ).to_json()
+                    )
+                    ready = json.loads(str((await asyncio.wait_for(peer.recv(), timeout=2.0))[1]))
+                    self.assertFalse(ready["payload"]["needs_vision"])
+                finally:
+                    await peer.close()
+        finally:
+            os.environ.pop("DESKPILOT_NO_VISION", None)
+
 
 if __name__ == "__main__":
     unittest.main()

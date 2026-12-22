@@ -117,5 +117,8 @@ def record_pcm16(seconds: float = 4.0, *, sample_rate: int = 16_000, channels: i
         recorded = min(buf_len, int(hdr.dwBytesRecorded))
         return raw_buf.raw[:recorded]
     finally:
+        # Always stop & reset before unpreparing/closing so Ctrl+C cannot segfault winmm.
+        winmm.waveInStop(h_wave)
+        winmm.waveInReset(h_wave)
         winmm.waveInUnprepareHeader(h_wave, ctypes.byref(hdr), ctypes.sizeof(WAVEHDR))
         winmm.waveInClose(h_wave)

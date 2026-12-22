@@ -127,7 +127,8 @@ function Snapshot-Tree($hwndInt, $originX, $originY, $maxItems, $maxDepth) {
 
     $nextId = 1
     $visited = 0
-    while ($queue.Count -gt 0 -and $elements.Count -lt $maxItems -and $visited -lt 1500) {
+    $noiseNames = @("dropshadowtop","dropshadowbottom","dropshadowleft","dropshadowright","non client input sink window","appwindow custom title bar","msodocktop","msodockbottom","msodockleft","msodockright")
+    while ($queue.Count -gt 0 -and $elements.Count -lt $maxItems -and $visited -lt 3000) {
         $node = $queue.Dequeue()
         $el = $node.el
         $depth = [int]$node.depth
@@ -175,8 +176,9 @@ function Snapshot-Tree($hwndInt, $originX, $originY, $maxItems, $maxDepth) {
             try { $isOffscreen = [bool]$cur.IsOffscreen } catch {}
 
             if ($depth -gt 0 -and $hasRect -and -not $isOffscreen) {
+                $isNoise = ($name -ne "" -and $noiseNames -contains $name.ToLowerInvariant())
                 $interesting = ($role -in @("button","textfield","document","combobox","checkbox","radio","link","listitem","menuitem","tab","treeitem"))
-                if ($interesting -or ($name -ne "" -and $depth -le 3)) {
+                if (-not $isNoise -and ($interesting -or ($name -ne "" -and $depth -le 3))) {
                     $rtArr = $null
                     $rtStr = ""
                     try {

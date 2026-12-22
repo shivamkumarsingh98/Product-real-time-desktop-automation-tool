@@ -39,7 +39,14 @@ _SCROLL_RE = re.compile(r"^scroll\s+(up|down)(?:\s+(\d{1,2}))?$", re.I)
 _PAGE_SCROLL_RE = re.compile(r"^page\s+(up|down)$", re.I)
 _OPEN_RE = re.compile(r"^(?:open|start|launch)\s+(.+)$", re.I)
 _CLOSE_RE = re.compile(r"^(?:close|quit|exit)\s+(.+)$", re.I)
-_LEADING_ARTICLE = re.compile(r"^(?:the|a|an|my)\s+", re.I)
+_MINIMIZE_RE = re.compile(r"^(?:minimize|minimise)(?:\s+.+)?$", re.I)
+_MAXIMIZE_RE = re.compile(
+    r"^(?:(?:open|make|go|set)\s+)?(?:(?:it|this|window|app|screen)\s+)?"
+    r"(?:maximize|maximise|big\s+screen|full\s*screen|fullscreen)(?:\s+.+)?$",
+    re.I,
+)
+_RESTORE_RE = re.compile(r"^(?:restore|unmaximize|normal\s+screen|exit\s+full\s*screen)(?:\s+.+)?$", re.I)
+_LEADING_ARTICLE = re.compile(r"^(?:the|a|an|my|new|fresh)\s+", re.I)
 _TRAILING_NOISE = re.compile(r"\s+(?:browser|app|application|program|window)$", re.I)
 _TYPE_RE = re.compile(r"^type\s+(.+)$", re.I)
 _CLICK_RE = re.compile(r"^(?:(double|right)\s+)?click$", re.I)
@@ -93,7 +100,9 @@ _KNOWN_APP_WORDS = frozenset(
 
 
 def _clean_app_phrase(raw: str) -> str:
-    cleaned = _LEADING_ARTICLE.sub("", raw.strip())
+    cleaned = raw.strip()
+    while (m := _LEADING_ARTICLE.match(cleaned)) is not None:
+        cleaned = cleaned[m.end() :]
     cleaned = _TRAILING_NOISE.sub("", cleaned).strip()
     return cleaned
 
@@ -236,7 +245,7 @@ def route_instant(
         if _MULTI_CLAUSE.search(raw_target) or len(raw_target) > 120:
             return None
         target = raw_target if _DOMAIN_RE.match(raw_target) else _clean_app_phrase(raw_target)
-        if not target:
+        if not target or target.lower() in {"it", "this", "that", "there", "here", "one", "them", "action"}:
             return None
         if _DOMAIN_RE.match(target):
             target = f"https://{target}"
@@ -253,5 +262,18 @@ def route_instant(
         if not target or target.lower() in {"action", "this", "it"}:
             return None
         return ActionNode(verb="close_app", args={"text": target}, raw=f"close_app {_quote(target)}", line_index=0)
+
+    # Zero-LLM window size controls (instant, avoids consuming LLM rate limit).
+    if _MINIMIZE_RE.match(s) is not None:
+        keys = ["cmd", "m"] if platform == Platform.MACOS else ["win", "down"]
+        return ActionNode(verb="chord", args={"keys": keys}, raw=f"chord {'+'.join(keys)}", line_index=0)
+
+    if _MAXIMIZE_RE.match(s) is not None:
+        keys = ["ctrl", "cmd", "f"] if platform == Platform.MACOS else ["win", "up"]
+        return ActionNode(verb="chord", args={"keys": keys}, raw=f"chord {'+'.join(keys)}", line_index=0)
+
+    if _RESTORE_RE.match(s) is not None:
+        keys = ["ctrl", "cmd", "f"] if platform == Platform.MACOS else ["win", "down"]
+        return ActionNode(verb="chord", args={"keys": keys}, raw=f"chord {'+'.join(keys)}", line_index=0)
 
     return None

@@ -72,6 +72,12 @@ WINDOWS_APP_ALIASES: dict[str, str] = {
     "photos": "ms-photos:",
     "vscode": "code",
     "vs code": "code",
+    "youtube": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "gmail": "https://mail.google.com",
+    "github": "https://github.com",
+    "chatgpt": "https://chatgpt.com",
+    "browser": "chrome.exe",
 }
 
 _CLOSE_EXE_HINTS: dict[str, tuple[str, ...]] = {
@@ -127,7 +133,7 @@ def resolve_windows_launch_target(query: str) -> str | None:
             continue
         for lnk in menu.rglob("*.lnk"):
             stem = lnk.stem.lower()
-            if stem == low or low in stem:
+            if stem == low or (len(low) >= 4 and low in stem):
                 return str(lnk)
     return raw
 

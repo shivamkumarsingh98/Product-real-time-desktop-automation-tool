@@ -19,6 +19,7 @@ from ..verifier import FastVerifier
 DispatchFn = Callable[[str, ActionNode, bool], Awaitable[dict[str, Any]]]
 ApprovalFn = Callable[[str, ActionNode, PolicyResult], Awaitable[bool]]
 ObserveFn = Callable[[], tuple[bytes | None, list[dict[str, Any]], tuple[int, int]]]
+ReplyFn = Callable[[str], Awaitable[None]]
 
 
 @dataclass
@@ -47,6 +48,7 @@ class PlannerLoop:
         approval_fn: ApprovalFn,
         verifier: FastVerifier | None = None,
         stop_event: asyncio.Event | None = None,
+        reply_fn: ReplyFn | None = None,
     ) -> None:
         self._provider = provider
         self._settings = settings
@@ -56,6 +58,7 @@ class PlannerLoop:
         self._approval_fn = approval_fn
         self._verifier = verifier
         self._stop_event = stop_event or asyncio.Event()
+        self._reply_fn = reply_fn
 
     async def run(
         self,
@@ -166,7 +169,12 @@ class PlannerLoop:
                     if item.verb == "complete":
                         completed_msg = str(item.args.get("text", "done"))
                         continue
-                    if item.verb in {"reply", "memo"}:
+                    if item.verb == "reply":
+                        msg_text = str(item.args.get("text", "")).strip()
+                        if msg_text and self._reply_fn is not None:
+                            await self._reply_fn(msg_text)
+                        continue
+                    if item.verb == "memo":
                         continue
 
                     target_el = elem_index.get(int(item.args["element_id"])) if "element_id" in item.args else None
@@ -252,6 +260,15 @@ class PlannerLoop:
                 return report
 
             if completed_msg is not None:
+                # Never report fake "completed" if nothing executed and actions were denied or blocked.
+                if report.executed == 0 and report.denied > 0 and report.blocked == 0:
+                    report.status = "denied"
+                    report.summary = "action was denied by user; nothing was executed"
+                    return report
+                if report.executed == 0 and report.blocked > 0:
+                    report.status = "blocked"
+                    report.summary = "action was blocked by safety policy; nothing was executed"
+                    return report
                 report.status = "completed"
                 report.summary = completed_msg
                 return report

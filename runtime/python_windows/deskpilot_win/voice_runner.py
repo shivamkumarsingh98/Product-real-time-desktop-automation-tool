@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import subprocess
 import sys
+import time
 import wave
 from pathlib import Path
 
@@ -51,6 +53,34 @@ def _transcribe(wav_bytes: bytes, *, backend: str, whisper_url: str, model_size:
     return stt.transcribe_wav(wav_bytes)
 
 
+def dedupe_repeated_phrase(text: str) -> str:
+    """Collapse Whisper base repetition loops like 'close notepad, close notepad' -> 'close notepad'."""
+    parts = [p.strip() for p in text.split(",") if p.strip()]
+    if len(parts) >= 2:
+        first_norm = parts[0].strip(" .!?").lower()
+        if all(p.strip(" .!?").lower() == first_norm for p in parts[1:]):
+            return parts[0]
+    return text
+
+
+def log_voice_event(*, heard: str, rms: float, rc: int, agent_reply: str = "") -> None:
+    """Append local-only voice command outcome metadata (gitignored JSONL) to spot failure hotspots."""
+    try:
+        log_path = ROOT / "evals" / "results" / "voice_events.jsonl"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": round(time.time(), 2),
+            "heard": heard,
+            "rms": round(rms, 4),
+            "rc": rc,
+            "reply": agent_reply[:160],
+        }
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="deskpilot-voice", description="100% Offline Local Voice Control")
     parser.add_argument("--test-mic", action="store_true", help="Record 3s from Windows mic and verify audio level")
@@ -65,6 +95,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=9420)
     parser.add_argument("--mode", choices=["simulate", "silent", "control", "coach"], default="simulate")
     parser.add_argument("--yes", action="store_true", help="Accept listed hosted egress services (e.g. OpenRouter)")
+    parser.add_argument("--interactive-approve", action="store_true", help="Ask [y/N] before risky actions like close_app")
+    parser.add_argument("--approve-close", action="store_true", help="Auto-approve graceful close_app (WM_CLOSE) without [y/N]")
+    parser.add_argument("--hands-free", action="store_true", help="Keep listening continuously without pressing Enter")
     parser.add_argument("--speak", action="store_true", help="Enable free offline Windows TTS reply")
     parser.add_argument("--loop", action="store_true", help="Keep taking voice commands until stop/Ctrl+C")
     args = parser.parse_args(argv)
@@ -93,6 +126,9 @@ def main(argv: list[str] | None = None) -> int:
         else FasterWhisperLocalSTT(model_size=args.model, language=args.language or None)
     )
 
+    last_agent_question = ""
+    last_question_ts = 0.0
+
     while True:
         if args.wav:
             wav_path = Path(args.wav)
@@ -103,14 +139,15 @@ def main(argv: list[str] | None = None) -> int:
             with wave.open(str(wav_path), "rb") as wf:
                 pcm = wf.readframes(wf.getnframes())
         else:
-            if args.loop:
+            if args.loop and not args.hands_free:
                 input("Press Enter and speak your command (Ctrl+C to quit)... ")
             print(f"Listening ({args.seconds:.1f}s)...")
             pcm = record_pcm16(args.seconds)
             rms = pcm16_rms(pcm)
             if not is_voiced_pcm16(pcm, threshold=args.vad_threshold):
-                print(f"silence detected (rms={rms:.4f} < {args.vad_threshold}) — skipped")
-                if not args.loop:
+                if not args.hands_free:
+                    print(f"silence detected (rms={rms:.4f} < {args.vad_threshold}) — skipped")
+                if not args.loop and not args.hands_free:
                     return 0
                 continue
             print(f"captured speech (rms={rms:.4f}) — transcribing...")
@@ -122,9 +159,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"local_stt_error={exc}", file=sys.stderr)
             return 1
 
+        text = dedupe_repeated_phrase(text)
         print(f"heard={text!r}")
-        if not text:
-            if not args.loop:
+        # Ignore empty or punctuation-only Whisper output (e.g. '.', '...') so we never waste LLM calls.
+        cleaned_alpha = "".join(ch for ch in text if ch.isalnum())
+        if len(cleaned_alpha) < 2:
+            if not args.loop and not args.hands_free:
                 return 0
             continue
         if is_stop_command(text):
@@ -132,6 +172,23 @@ def main(argv: list[str] | None = None) -> int:
             if args.speak:
                 speak_offline_windows("Stopped.")
             return 0
+
+        prompt_to_send = text
+        # Carry over a recent unanswered question so follow-ups like "Yes" or a song name keep context.
+        if last_agent_question and (time.monotonic() - last_question_ts) <= 30.0:
+            prompt_to_send = f"{text} (in reply to: {last_agent_question})"
+            last_agent_question = ""
+
+        spoke_reply = False
+        last_reply = ""
+
+        def _on_reply(msg: str) -> None:
+            nonlocal spoke_reply, last_reply
+            spoke_reply = True
+            last_reply = msg
+            if args.speak:
+                speak_offline_windows(msg)
+                time.sleep(0.35)
 
         rc = asyncio.run(
             run_session(
@@ -141,18 +198,26 @@ def main(argv: list[str] | None = None) -> int:
                 mode=args.mode,
                 scope="display",
                 target_app=None,
-                prompt=text,
+                prompt=prompt_to_send,
+                auto_deny=not args.interactive_approve,
+                auto_approve_close=args.approve_close,
                 accept_consent=args.yes,
+                on_agent_reply=_on_reply,
             )
         )
-        if args.speak:
+        if last_reply.strip().endswith("?"):
+            last_agent_question = last_reply.strip()[:160]
+            last_question_ts = time.monotonic()
+        log_voice_event(heard=text, rms=rms, rc=rc, agent_reply=last_reply)
+        if args.speak and not spoke_reply:
             if rc == 0:
                 speak_offline_windows("Done.")
             elif rc == 3:
                 speak_offline_windows("Not supported without an AI model yet.")
             else:
                 speak_offline_windows("Could not complete that command.")
-        if not args.loop or args.wav:
+            time.sleep(0.35)
+        if (not args.loop and not args.hands_free) or args.wav:
             return rc
 
 

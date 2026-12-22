@@ -156,6 +156,9 @@ class SessionCoordinator:
             finally:
                 pending_approvals.pop(approval_id, None)
 
+        async def send_reply(message: str) -> None:
+            await send_op("overlay.status", {"text": message[:300]})
+
         async def run_prompt(
             text: str,
             *,
@@ -279,6 +282,7 @@ class SessionCoordinator:
                 approval_fn=ask_approval,
                 verifier=self._verifier,
                 stop_event=stop_event,
+                reply_fn=send_reply,
             )
             report = await planner.run(
                 text,
@@ -369,6 +373,9 @@ class SessionCoordinator:
                     scope = req_scope
                     target_app = req_app
                     self._log_audit("session.open", f"platform={platform.value} mode={mode.value}", "ok")
+                    import os
+
+                    no_vision = os.environ.get("DESKPILOT_NO_VISION", "").strip() == "1"
                     await send_op(
                         "session.ready",
                         {
@@ -377,8 +384,8 @@ class SessionCoordinator:
                             "engine_proof": engine_proof(self._owner_token, nonce),
                             "egress_services": hosted,
                             "workflows_enabled": True,
-                            # H16: Signal local vision models (e.g. Ollama qwen2.5vl) to receive frames too.
-                            "needs_vision": not self._provider.name.startswith("demo:"),
+                            # H16: Signal local vision models to send frames, unless --no-vision is active.
+                            "needs_vision": (not self._provider.name.startswith("demo:")) and (not no_vision),
                         },
                     )
                     continue

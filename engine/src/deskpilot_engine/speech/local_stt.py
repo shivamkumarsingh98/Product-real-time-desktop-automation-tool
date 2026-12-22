@@ -103,10 +103,13 @@ class FasterWhisperLocalSTT:
     compute_type: str = "int8"
     language: str | None = None
     initial_prompt: str = (
-        "open notepad, close notepad, open paint, close paint, open calculator, close calculator, "
-        "open chrome browser, close chrome, open whatsapp, close whatsapp, open excel, close excel, "
-        "open word, open camera, open calendar, open settings, scroll down, scroll up, new tab, stop."
+        "open notepad, close notepad, open fresh notepad, open paint, close paint, "
+        "open calculator, close calculator, open chrome, close chrome, "
+        "open whatsapp, close whatsapp, open excel, close excel, blank workbook, "
+        "open word, close word, blank document, open camera, close camera, take photo, "
+        "save, don't save, cancel, minimize, maximize, big screen, scroll down, scroll up, new tab, stop."
     )
+    beam_size: int = 1
     _model: object | None = None
 
     def _ensure_model(self) -> object:
@@ -120,7 +123,13 @@ class FasterWhisperLocalSTT:
                 "faster-whisper is not installed yet. Install it in a Python 3.12 venv "
                 "or start a local whisper.cpp server at http://127.0.0.1:8178/v1/audio/transcriptions"
             ) from exc
-        self._model = WhisperModel(self.model_size, device=self.device, compute_type=self.compute_type)
+        threads = min(8, max(2, os.cpu_count() or 4))
+        self._model = WhisperModel(
+            self.model_size,
+            device=self.device,
+            compute_type=self.compute_type,
+            cpu_threads=threads,
+        )
         return self._model
 
     def transcribe_wav(self, wav_bytes: bytes) -> str:
@@ -152,6 +161,11 @@ class FasterWhisperLocalSTT:
             samples,
             language=self.language if self.language and self.language != "auto" else None,
             initial_prompt=self.initial_prompt or None,
+            beam_size=self.beam_size,
+            best_of=1,
+            temperature=0.0,
             vad_filter=True,
+            condition_on_previous_text=False,
+            no_speech_threshold=0.6,
         )
         return " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()

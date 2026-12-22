@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "runtime" / "python_windows"))
 
 from deskpilot_engine.speech import FasterWhisperLocalSTT, LocalSttError, LoopbackWhisperClient
 from deskpilot_win.mic_winmm import WAVEFORMATEX, WAVEHDR, encode_wav_pcm16
+from deskpilot_win.voice_runner import dedupe_repeated_phrase
 
 
 class _MockWhisperHandler(BaseHTTPRequestHandler):
@@ -84,6 +85,11 @@ class LocalVoiceTests(unittest.TestCase):
             stt.transcribe_wav(encode_wav_pcm16(b"\x00\x00" * 160))
         except LocalSttError as exc:
             self.assertIn("faster-whisper", str(exc).lower())
+
+    def test_dedupe_repeated_whisper_phrases(self) -> None:
+        self.assertEqual(dedupe_repeated_phrase("close notepad, close notepad."), "close notepad")
+        self.assertEqual(dedupe_repeated_phrase("open excel, open excel, open excel"), "open excel")
+        self.assertEqual(dedupe_repeated_phrase("open chrome and play youtube"), "open chrome and play youtube")
 
 
 if __name__ == "__main__":
