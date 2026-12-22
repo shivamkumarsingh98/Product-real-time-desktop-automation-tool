@@ -59,6 +59,7 @@ _ACTION_VERBS = frozenset(
         "key_up",
         "pause",
         "launch",
+        "close_app",
         "zoom_region",
         "capture_copy",
     }
@@ -248,7 +249,7 @@ def _validate_payload(op: str, payload: dict[str, Any]) -> None:
         _require_exact_keys(
             payload,
             {"mode", "scope", "engine_proof", "egress_services", "workflows_enabled"},
-            set(),
+            {"needs_vision"},
             op,
         )
         if payload["mode"] not in _MODES or payload["scope"] not in _SCOPES:
@@ -256,14 +257,20 @@ def _validate_payload(op: str, payload: dict[str, Any]) -> None:
         _require_hex64(payload["engine_proof"], "engine_proof")
         if not isinstance(payload["workflows_enabled"], bool):
             raise ProtocolError("workflows_enabled must be bool")
+        if "needs_vision" in payload and not isinstance(payload["needs_vision"], bool):
+            raise ProtocolError("needs_vision must be bool")
         return
 
     if op == "user.prompt":
-        _require_exact_keys(payload, {"text", "source"}, {"workflow_only"}, op)
+        _require_exact_keys(payload, {"text", "source"}, {"workflow_only", "pointer_xy"}, op)
         if not isinstance(payload["text"], str) or not (1 <= len(payload["text"]) <= 4000):
             raise ProtocolError("prompt text must be 1..4000 chars")
         if payload["source"] not in {"typed", "voice", "workflow"}:
             raise ProtocolError("invalid prompt source")
+        if "pointer_xy" in payload:
+            pxy = payload["pointer_xy"]
+            if not isinstance(pxy, list) or len(pxy) != 2 or not all(type(v) in (int, float) for v in pxy):
+                raise ProtocolError("pointer_xy must be a 2-number array")
         return
 
     if op == "action.dispatch":

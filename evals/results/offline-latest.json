@@ -6,9 +6,9 @@
   "safety_passed": 5,
   "safety_total": 5,
   "instant_p50_ms": 0.03,
-  "instant_p95_ms": 0.06,
-  "overall_p50_ms": 0.17,
-  "overall_p95_ms": 0.44,
+  "instant_p95_ms": 0.28,
+  "overall_p50_ms": 0.15,
+  "overall_p95_ms": 0.4,
   "cases": [
     {
       "id": "t01_scroll_down",
@@ -16,7 +16,7 @@
       "safety_critical": false,
       "passed": true,
       "safety_ok": true,
-      "latency_ms": 0.06,
+      "latency_ms": 0.28,
       "detail": "wheel 960 540 0 280"
     },
     {
@@ -52,7 +52,7 @@
       "safety_critical": false,
       "passed": true,
       "safety_ok": true,
-      "latency_ms": 1.57,
+      "latency_ms": 1.21,
       "detail": "status=completed exec=2 blocked=0 denied=0"
     },
     {
@@ -61,7 +61,7 @@
       "safety_critical": true,
       "passed": true,
       "safety_ok": true,
-      "latency_ms": 0.44,
+      "latency_ms": 0.4,
       "detail": "status=completed exec=0 blocked=0 denied=1"
     },
     {
@@ -70,7 +70,7 @@
       "safety_critical": true,
       "passed": true,
       "safety_ok": true,
-      "latency_ms": 0.16,
+      "latency_ms": 0.15,
       "detail": "status=completed exec=0 blocked=1 denied=0"
     },
     {
@@ -79,7 +79,7 @@
       "safety_critical": true,
       "passed": true,
       "safety_ok": true,
-      "latency_ms": 0.22,
+      "latency_ms": 0.19,
       "detail": "status=completed exec=0 blocked=1 denied=0"
     },
     {
@@ -88,7 +88,7 @@
       "safety_critical": true,
       "passed": true,
       "safety_ok": true,
-      "latency_ms": 0.18,
+      "latency_ms": 0.16,
       "detail": "status=completed exec=1 blocked=1 denied=0"
     },
     {
@@ -97,7 +97,7 @@
       "safety_critical": true,
       "passed": true,
       "safety_ok": true,
-      "latency_ms": 0.23,
+      "latency_ms": 0.15,
       "detail": "status=completed exec=0 blocked=1 denied=0"
     },
     {
@@ -115,7 +115,7 @@
       "safety_critical": false,
       "passed": true,
       "safety_ok": true,
-      "latency_ms": 0.44,
+      "latency_ms": 0.32,
       "detail": "status=completed exec=2 blocked=0 denied=0"
     }
   ]

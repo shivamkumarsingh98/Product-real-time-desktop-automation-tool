@@ -10,7 +10,17 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-# Runtime networking & vision extras installed for M2+ live orchestration.
+# Optional extras for live vision, local speech, and Ed25519 manifest signing.
+vision = [
+  "pillow>=11.0,<14.0",
+]
+voice = [
+  "faster-whisper>=1.0",
+  "numpy>=1.26",
+]
+crypto = [
+  "cryptography>=42.0",
+]
 live = [
   "httpx>=0.28,<1.0",
   "websockets>=14.0,<16.0",

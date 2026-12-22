@@ -1,5 +1,6 @@
 """Speech package exports."""
 
+from .local_stt import FasterWhisperLocalSTT, LocalSttError, LoopbackWhisperClient
 from .pipeline import (
     UtteranceAccumulator,
     is_stop_command,
@@ -9,6 +10,9 @@ from .pipeline import (
 )
 
 __all__ = [
+    "FasterWhisperLocalSTT",
+    "LocalSttError",
+    "LoopbackWhisperClient",
     "UtteranceAccumulator",
     "is_stop_command",
     "is_voiced_pcm16",

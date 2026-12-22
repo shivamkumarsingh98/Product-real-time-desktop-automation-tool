@@ -37,10 +37,65 @@ _TRAILING_PUNCT = re.compile(r"[.!?]+$")
 _MULTI_CLAUSE = re.compile(r"\b(?:and|then|after|before|until|because|if)\b|[,;]", re.I)
 _SCROLL_RE = re.compile(r"^scroll\s+(up|down)(?:\s+(\d{1,2}))?$", re.I)
 _PAGE_SCROLL_RE = re.compile(r"^page\s+(up|down)$", re.I)
-_OPEN_RE = re.compile(r"^open\s+(.+)$", re.I)
+_OPEN_RE = re.compile(r"^(?:open|start|launch)\s+(.+)$", re.I)
+_CLOSE_RE = re.compile(r"^(?:close|quit|exit)\s+(.+)$", re.I)
+_LEADING_ARTICLE = re.compile(r"^(?:the|a|an|my)\s+", re.I)
+_TRAILING_NOISE = re.compile(r"\s+(?:browser|app|application|program|window)$", re.I)
 _TYPE_RE = re.compile(r"^type\s+(.+)$", re.I)
 _CLICK_RE = re.compile(r"^(?:(double|right)\s+)?click$", re.I)
-_DOMAIN_RE = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|ai|app|gov|edu|in|co)(?:/\S*)?$", re.I)
+_KNOWN_TLDS = (
+    "com|org|net|io|dev|ai|app|gov|edu|in|co|online|site|store|tech|xyz|cloud|me|info|biz|"
+    "club|shop|pro|live|studio|design|agency|digital|solutions|world|space|fun|gg|tv|cc|"
+    "uk|us|de|fr|ca|au|eu|jp|sg|nl|se|no|es|it|br|ru|mx|za|ae"
+)
+_DOMAIN_RE = re.compile(
+    rf"^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:{_KNOWN_TLDS})(?:\.[a-z]{{2}})?(?:/\S*)?$",
+    re.I,
+)
+
+
+_KNOWN_APP_WORDS = frozenset(
+    {
+        "notepad",
+        "paint",
+        "microsoft paint",
+        "ms paint",
+        "calculator",
+        "calc",
+        "excel",
+        "microsoft excel",
+        "word",
+        "microsoft word",
+        "powerpoint",
+        "chrome",
+        "google chrome",
+        "edge",
+        "microsoft edge",
+        "explorer",
+        "file explorer",
+        "files",
+        "cmd",
+        "powershell",
+        "settings",
+        "calendar",
+        "mail",
+        "whatsapp",
+        "store",
+        "camera",
+        "clock",
+        "photos",
+        "vscode",
+        "vs code",
+        "safari",
+        "finder",
+    }
+)
+
+
+def _clean_app_phrase(raw: str) -> str:
+    cleaned = _LEADING_ARTICLE.sub("", raw.strip())
+    cleaned = _TRAILING_NOISE.sub("", cleaned).strip()
+    return cleaned
 
 
 @dataclass
@@ -81,6 +136,8 @@ def route_instant(
     while (m := _POLITE_LEAD.match(s)) is not None:
         s = s[m.end() :]
     s = _TRAILING_PUNCT.sub("", s).strip()
+    # Normalize hyphenated command verbs from STT (e.g. "close-paint" -> "close paint").
+    s = re.sub(r"^(open|close|quit|exit|start|launch|scroll|zoom|press)-", r"\1 ", s, flags=re.I)
     if not s:
         return None
 
@@ -175,11 +232,26 @@ def route_instant(
         return ActionNode(verb="input", args={"text": body}, raw=f"input {_quote(body)}", line_index=0)
 
     if (m := _OPEN_RE.match(s)) is not None:
-        target = m.group(1).strip()
-        if _MULTI_CLAUSE.search(target) or len(target) > 120:
+        raw_target = m.group(1).strip()
+        if _MULTI_CLAUSE.search(raw_target) or len(raw_target) > 120:
+            return None
+        target = raw_target if _DOMAIN_RE.match(raw_target) else _clean_app_phrase(raw_target)
+        if not target:
             return None
         if _DOMAIN_RE.match(target):
             target = f"https://{target}"
+        elif target.lower() not in _KNOWN_APP_WORDS and len(target.split()) > 2:
+            # Long unknown phrases (often noisy STT) should go to the AI planner instead of failing launch.
+            return None
         return ActionNode(verb="launch", args={"text": target}, raw=f"launch {_quote(target)}", line_index=0)
+
+    if (m := _CLOSE_RE.match(s)) is not None:
+        raw_target = m.group(1).strip()
+        if _MULTI_CLAUSE.search(raw_target) or len(raw_target) > 80:
+            return None
+        target = _clean_app_phrase(raw_target)
+        if not target or target.lower() in {"action", "this", "it"}:
+            return None
+        return ActionNode(verb="close_app", args={"text": target}, raw=f"close_app {_quote(target)}", line_index=0)
 
     return None

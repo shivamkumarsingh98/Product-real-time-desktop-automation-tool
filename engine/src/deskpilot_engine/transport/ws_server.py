@@ -180,6 +180,13 @@ async def start_ws_server(
             await writer.drain()
             await _close_writer(writer)
             return
+        # Reject cross-site browser Origins to prevent Cross-Site WebSocket Hijacking (CSWSH).
+        origin = headers.get("origin")
+        if origin is not None and not origin.startswith(("http://127.0.0.1", "http://localhost", "https://127.0.0.1")):
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+            await writer.drain()
+            await _close_writer(writer)
+            return
         accept = _accept_key(key)
         resp = (
             "HTTP/1.1 101 Switching Protocols\r\n"

@@ -1,0 +1,61 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "DeskPilot: Run All 38 Tests",
+      "type": "shell",
+      "command": "python -W error::ResourceWarning -m unittest discover -s engine/tests -v",
+      "group": { "kind": "test", "isDefault": true },
+      "presentation": { "reveal": "always", "panel": "shared" }
+    },
+    {
+      "label": "DeskPilot: Run M5 Benchmark",
+      "type": "shell",
+      "command": "python evals/accuracy/run_bench.py",
+      "group": "test",
+      "presentation": { "reveal": "always", "panel": "shared" }
+    },
+    {
+      "label": "DeskPilot: Windows Doctor (Read-Only)",
+      "type": "shell",
+      "command": "python -m deskpilot_win.runner --doctor",
+      "options": {
+        "env": {
+          "PYTHONPATH": "${workspaceFolder}\\runtime\\python_windows;${workspaceFolder}\\engine\\src"
+        }
+      },
+      "presentation": { "reveal": "always", "panel": "shared" }
+    },
+    {
+      "label": "DeskPilot: Start Engine Server (Demo)",
+      "type": "shell",
+      "command": "python -m deskpilot_engine --serve --port 9420 --provider demo:scripted",
+      "options": {
+        "env": {
+          "PYTHONPATH": "${workspaceFolder}\\engine\\src",
+          "DESKPILOT_OWNER_TOKEN": "deskpilot-local-dev-token-1234567890"
+        }
+      },
+      "isBackground": true,
+      "presentation": { "reveal": "always", "panel": "dedicated" }
+    },
+    {
+      "label": "DeskPilot: Open Windows Control Shell",
+      "type": "shell",
+      "command": "python apps/windows/shell_app.py",
+      "presentation": { "reveal": "silent" }
+    },
+    {
+      "label": "DeskPilot: Open Companion Overlay Preview",
+      "type": "shell",
+      "command": "python apps/windows/overlay_ui.py --preview",
+      "presentation": { "reveal": "silent" }
+    },
+    {
+      "label": "DeskPilot: Open Fixture App GUI",
+      "type": "shell",
+      "command": "python fixtures/test-app-windows/fixture_app.py --gui",
+      "presentation": { "reveal": "silent" }
+    }
+  ]
+}

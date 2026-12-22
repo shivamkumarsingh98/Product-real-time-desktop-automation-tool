@@ -120,6 +120,12 @@ class FastRouterTests(unittest.TestCase):
 
         url = route_instant("open example.com/docs", platform=Platform.WINDOWS)
         self.assertEqual(url.args["text"], "https://example.com/docs")  # type: ignore[union-attr]
+        online_url = route_instant("open markarai.online", platform=Platform.WINDOWS)
+        self.assertEqual(online_url.args["text"], "https://markarai.online")  # type: ignore[union-attr]
+        app_exe = route_instant("open notepad.exe", platform=Platform.WINDOWS)
+        self.assertEqual(app_exe.args["text"], "notepad.exe")  # type: ignore[union-attr]
+        # Noisy long unknown phrase falls through to the AI planner.
+        self.assertIsNone(route_instant("open notepad entire file", platform=Platform.WINDOWS))
         self.assertIsNone(route_instant("open Chrome and search cats", platform=Platform.WINDOWS))
 
 

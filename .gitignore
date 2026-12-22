@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-voice/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -8,3 +9,6 @@ __pycache__/
 runtime/target/
 *.jsonl
 .env
+pyvenv.cfg
+evals/results/mic_test.wav
+*.local.wav

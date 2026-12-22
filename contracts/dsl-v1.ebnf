@@ -19,6 +19,7 @@ key_cmd        = "input" , ws , quoted_str
 
 system_cmd     = "pause" , ws , int
                | "launch" , ws , quoted_str
+               | "close_app" , ws , quoted_str
                | "zoom_region" , ws , int , ws , int , ws , int , ws , int
                | "capture_copy" , ws , int , ws , int , ws , int , ws , int
                | "ground" , ws , quoted_str ;

@@ -71,6 +71,7 @@ class SessionCoordinator:
         self._app_profiles = app_profiles or AppProfileStore()
         self._workflows: dict[str, SavedWorkflow] = {k.lower(): v for k, v in (workflows or {}).items()}
         self._router_state = RouterState()
+        self._seen_nonces: set[str] = set()
 
     def _hosted_services(self) -> list[str]:
         decision = enforce_egress_policy(
@@ -155,7 +156,12 @@ class SessionCoordinator:
             finally:
                 pending_approvals.pop(approval_id, None)
 
-        async def run_prompt(text: str, *, workflow_only: bool = False) -> None:
+        async def run_prompt(
+            text: str,
+            *,
+            workflow_only: bool = False,
+            pointer_xy: tuple[int, int] | None = None,
+        ) -> None:
             stop_event.clear()
 
             # 0. Check saved deterministic workflows (`run <name>`).
@@ -211,8 +217,14 @@ class SessionCoordinator:
                         )
                         return
 
-            # 1. Zero-LLM fast router path.
-            instant = route_instant(text, platform=platform, active_app=target_app, state=self._router_state)
+            # 1. Zero-LLM fast router path (uses real live cursor coords when provided — H6).
+            instant = route_instant(
+                text,
+                platform=platform,
+                pointer_xy=pointer_xy if pointer_xy is not None else (960, 540),
+                active_app=target_app,
+                state=self._router_state,
+            )
             if instant is not None:
                 verdict = evaluate_action(
                     instant,
@@ -229,9 +241,12 @@ class SessionCoordinator:
                         await send_op("job.status", {"status": "denied", "summary": "user declined action"})
                         return
                 ack = await dispatch_action(f"act-{uuid.uuid4().hex[:8]}", instant, mode == ExecutionMode.SIMULATE)
-                status = "completed" if ack.get("ok", True) else "error"
+                ok = bool(ack.get("ok", True))
+                status = "completed" if ok else "error"
+                detail = str(ack.get("detail", "")).strip()
+                summary = f"instant: {instant.raw}" if ok or not detail else f"instant: {instant.raw} ({detail})"
                 history_entries.append(f"instant '{instant.raw}': {status}")
-                await send_op("job.status", {"status": status, "summary": f"instant: {instant.raw}"})
+                await send_op("job.status", {"status": status, "summary": summary})
                 return
 
             # 2. Enforce consent before transmitting to any hosted planner.
@@ -272,6 +287,7 @@ class SessionCoordinator:
                 frame_size=frame_size,
                 history_notes="\n".join(history_entries[-6:]),
                 app_notes=self._app_profiles.fenced_hint_for(target_app),
+                observe_fn=lambda: (latest_frame, latest_elements, frame_size),
             )
             history_entries.append(f"task '{text[:80]}': {report.status} ({report.summary[:80]})")
             await send_op(
@@ -288,7 +304,11 @@ class SessionCoordinator:
 
         try:
             while True:
-                msg = await peer.recv()
+                try:
+                    msg = await (asyncio.wait_for(peer.recv(), timeout=5.0) if not authenticated else peer.recv())
+                except asyncio.TimeoutError:
+                    await send_op("protocol.error", {"code": "auth_timeout", "message": "handshake timed out"})
+                    break
                 if msg is None:
                     break
                 kind, data = msg
@@ -317,10 +337,15 @@ class SessionCoordinator:
                         break
                     nonce = str(env.payload["client_nonce"])
                     proof = str(env.payload["client_proof"])
+                    if nonce in self._seen_nonces:
+                        self._log_audit("auth", "replayed client nonce", "denied")
+                        await send_op("protocol.error", {"code": "replay_detected", "message": "nonce already used"})
+                        break
                     if not verify_client_proof(self._owner_token, nonce, proof):
                         self._log_audit("auth", "invalid client proof", "denied")
                         await send_op("protocol.error", {"code": "auth_failed", "message": "invalid client proof"})
                         break
+                    self._seen_nonces.add(nonce)
                     req_mode = ExecutionMode(env.payload["mode"])
                     req_scope = CaptureScope(env.payload["scope"])
                     req_app = env.payload.get("target_app")
@@ -352,6 +377,8 @@ class SessionCoordinator:
                             "engine_proof": engine_proof(self._owner_token, nonce),
                             "egress_services": hosted,
                             "workflows_enabled": True,
+                            # H16: Signal local vision models (e.g. Ollama qwen2.5vl) to receive frames too.
+                            "needs_vision": not self._provider.name.startswith("demo:"),
                         },
                     )
                     continue
@@ -410,8 +437,16 @@ class SessionCoordinator:
                     if active_task and not active_task.done():
                         await send_op("job.status", {"status": "busy", "summary": "another task is running"})
                         continue
+                    raw_xy = env.payload.get("pointer_xy")
+                    pxy: tuple[int, int] | None = None
+                    if isinstance(raw_xy, list) and len(raw_xy) == 2:
+                        pxy = (int(raw_xy[0]), int(raw_xy[1]))
                     active_task = asyncio.create_task(
-                        run_prompt(str(env.payload["text"]), workflow_only=bool(env.payload.get("workflow_only", False)))
+                        run_prompt(
+                            str(env.payload["text"]),
+                            workflow_only=bool(env.payload.get("workflow_only", False)),
+                            pointer_xy=pxy,
+                        )
                     )
         finally:
             stop_event.set()

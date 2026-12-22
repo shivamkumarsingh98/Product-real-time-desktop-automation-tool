@@ -67,8 +67,8 @@ def verify_process_alive(bound: BoundProcess) -> bool:
     return current.creation_time_100ns == bound.creation_time_100ns
 
 
-def list_visible_windows() -> list[WindowInfo]:
-    """Enumerate visible, non-minimized top-level windows in Z-order."""
+def list_visible_windows(*, include_minimized: bool = False) -> list[WindowInfo]:
+    """Enumerate visible top-level windows in Z-order (optionally including minimized)."""
     if not is_windows():
         return []
     user32 = ctypes.windll.user32  # type: ignore[attr-defined]
@@ -78,14 +78,16 @@ def list_visible_windows() -> list[WindowInfo]:
     WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def _callback(hwnd: int, _lparam: int) -> bool:
-        if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        if not include_minimized and user32.IsIconic(hwnd):
             return True
         rect = RECT()
         if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
             return True
         w = rect.right - rect.left
         h = rect.bottom - rect.top
-        if w <= 0 or h <= 0:
+        if not include_minimized and (w <= 0 or h <= 0):
             return True
         length = user32.GetWindowTextLengthW(hwnd)
         title = ""

@@ -1,0 +1,8 @@
+{
+  "python.defaultInterpreterPath": "C:\\Users\\shiva\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+  "python.testing.unittestEnabled": true,
+  "python.testing.unittestArgs": ["-v", "-s", "engine/tests", "-p", "test_*.py"],
+  "terminal.integrated.env.windows": {
+    "PYTHONPATH": "${workspaceFolder}\\engine\\src;${workspaceFolder}\\runtime\\python_windows"
+  }
+}

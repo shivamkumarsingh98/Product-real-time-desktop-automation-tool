@@ -9,7 +9,7 @@ from typing import Any
 
 from ..config import ExecutionMode, Platform
 from ..dsl import ParseRejection, parse_action_line
-from ..policy import Decision, EgressDeniedError, enforce_egress_policy, evaluate_action
+from ..policy import Decision, EgressDeniedError, OrgPolicy, enforce_egress_policy, evaluate_action
 
 MCP_TOOLS: list[dict[str, Any]] = [
     {"name": "deskpilot_observe", "description": "Return current sanitized state, mode, and active task status."},
@@ -37,6 +37,8 @@ class McpGateway:
     busy: bool = False
     allowed_providers: tuple[str, ...] = ()
     local_only: bool = False
+    org_policy: OrgPolicy | None = None
+    trusted_elements: list[dict[str, Any]] = field(default_factory=list)
     queued_tasks: list[dict[str, Any]] = field(default_factory=list)
     stopped: bool = False
 
@@ -64,9 +66,15 @@ class McpGateway:
                 return {"ok": False, "error": "cannot switch mode while a task is running"}
             raw_mode = str(arguments.get("mode", ""))
             try:
-                self.mode = ExecutionMode(raw_mode)
+                next_mode = ExecutionMode(raw_mode)
             except ValueError:
                 return {"ok": False, "error": f"invalid mode: {raw_mode}"}
+            if self.org_policy is not None:
+                try:
+                    self.org_policy.validate_session(mode=next_mode, planner_spec="demo:scripted")
+                except (PermissionError, EgressDeniedError) as exc:
+                    return {"ok": False, "error": str(exc)}
+            self.mode = next_mode
             return {"ok": True, "mode": self.mode.value}
 
         if tool_name == "deskpilot_act":
@@ -76,12 +84,17 @@ class McpGateway:
                 return {"ok": False, "error": "no executable command found"}
             if isinstance(parsed, ParseRejection):
                 return {"ok": False, "decision": Decision.BLOCK.value, "reason": parsed.reason}
-            target_el = arguments.get("element")
+            # SECURITY: Never trust caller-supplied element metadata; use runtime-observed table only.
+            target_el = None
+            if "element_id" in parsed.args:
+                el_id = int(parsed.args["element_id"])
+                target_el = next((e for e in self.trusted_elements if int(e.get("id", -1)) == el_id), None)
             verdict = evaluate_action(
                 parsed,
                 mode=self.mode,
                 platform=self.platform,
-                target_element=target_el if isinstance(target_el, dict) else None,
+                target_element=target_el,
+                elements=self.trusted_elements,
             )
             return {
                 "ok": verdict.decision == Decision.ALLOW,

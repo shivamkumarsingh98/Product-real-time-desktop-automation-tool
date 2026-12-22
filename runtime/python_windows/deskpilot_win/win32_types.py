@@ -30,6 +30,7 @@ MOUSEEVENTF_RIGHTUP = 0x0010
 MOUSEEVENTF_MIDDLEDOWN = 0x0020
 MOUSEEVENTF_MIDDLEUP = 0x0040
 MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_VIRTUALDESK = 0x4000
 MOUSEEVENTF_ABSOLUTE = 0x8000
 
 # Process access & GDI
@@ -45,6 +46,10 @@ ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c
 
 class FILETIME(ctypes.Structure):
     _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+
+class POINT(ctypes.Structure):
+    _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
 
 
 class RECT(ctypes.Structure):
@@ -127,3 +132,13 @@ def enable_per_monitor_dpi_awareness() -> None:
         user32.SetProcessDpiAwarenessContext(dpi_context_v2)
     except Exception:
         pass
+
+
+def get_cursor_position() -> tuple[int, int]:
+    """Read real live cursor coordinates (H6) in virtual desktop physical pixels."""
+    if not is_windows():
+        return (0, 0)
+    pt = POINT()
+    if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):  # type: ignore[attr-defined]
+        return (int(pt.x), int(pt.y))
+    return (0, 0)

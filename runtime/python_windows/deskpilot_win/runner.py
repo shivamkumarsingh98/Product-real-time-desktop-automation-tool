@@ -26,12 +26,14 @@ from deskpilot_engine.transport import (
     verify_engine_proof,
 )
 
-from .capture import capture_primary_display, mask_outside_rects, primary_display_size
+from .capture import capture_virtual_desktop, mask_outside_rects, primary_display_size
+from .displays import virtual_desktop_bounds
 from .input_executor import WindowsExecutor
 from .killswitch import EscapeStopTracker, poll_windows_escape_pressed
 from .process_identity import bind_target_app, list_visible_windows, verify_process_alive
+from .uia_bridge import UiaBridge, UiaBridgeError
 from .uia_reader import inspect_window_controls_with_masks
-from .win32_types import enable_per_monitor_dpi_awareness, is_windows
+from .win32_types import enable_per_monitor_dpi_awareness, get_cursor_position, is_windows
 
 
 def run_doctor() -> int:
@@ -74,11 +76,16 @@ async def run_session(
         target_hwnd = bound_wins[0].hwnd
         print(f"bound app={bound_proc.exe_name} pid={bound_proc.pid} hwnd={target_hwnd}")
 
-    executor = WindowsExecutor(mode=mode, target_hwnd=target_hwnd)
+    import threading
+
+    thread_stop = threading.Event()
+    uia_bridge: UiaBridge | None = UiaBridge() if is_windows() else None
+    executor = WindowsExecutor(mode=mode, target_hwnd=target_hwnd, stop_event=thread_stop, uia_bridge=uia_bridge)
     esc_tracker = EscapeStopTracker()
     gate = FrameChangeGate()
     consent = ConsentLedger()
     stop_flag = asyncio.Event()
+    snap_seq = 0
     peer = await connect_ws_client(host, port)
     sid = f"win-{int(time.time())}"
     seq = 0
@@ -91,37 +98,83 @@ async def run_session(
     async def _esc_monitor() -> None:
         while not stop_flag.is_set():
             if esc_tracker.feed_edge(poll_windows_escape_pressed()):
+                thread_stop.set()
+                stop_flag.set()
                 released = executor.release_all()
                 await send_op("emergency.stop", {"reason": "double_escape", "released_inputs": released})
-                stop_flag.set()
                 print("emergency_stop=double_escape")
                 return
             await asyncio.sleep(0.03)
 
-    async def _frame_streamer() -> None:
+    warned_capture = False
+
+    async def _send_element_snapshot() -> None:
+        nonlocal snap_seq
         if not is_windows():
             return
-        while not stop_flag.is_set():
-            if bound_proc is not None and not verify_process_alive(bound_proc):
-                released = executor.release_all()
-                await send_op("emergency.stop", {"reason": "hook_lost", "released_inputs": released})
-                stop_flag.set()
-                print("scope_fail_closed=bound_process_exited")
-                return
+        vd = virtual_desktop_bounds()
+        hwnd = int(target_hwnd or 0)
+        els: list[dict] = []
+        sec_regions: list[tuple[int, int, int, int]] = []
+        # H4: Prefer real Windows UI Automation tree (works on Chrome, Edge, VS Code, Electron, Win11 Notepad).
+        if uia_bridge is not None:
             try:
-                img = capture_primary_display()
-                flags = MediaFlags.NONE
-                if scope == "app_only" and bound_wins:
-                    img = mask_outside_rects(img, [w.bounds for w in bound_wins])
-                    flags |= MediaFlags.APP_ONLY_MASKED
-                keep, changed, _ = gate.should_keep(img.to_grayscale_thumb(), time.monotonic())
-                if keep:
-                    if not changed:
-                        flags |= MediaFlags.HEARTBEAT
-                    blob = encode_media_frame(MediaKind.FRAME_JPEG, img.encode_jpeg(), int(time.monotonic() * 1e6), flags)
-                    await peer.send_bytes(blob)
-            except Exception as exc:
+                snap = await asyncio.to_thread(uia_bridge.snapshot, hwnd, origin=(vd.x, vd.y))
+                els = snap.elements
+                sec_regions = snap.secure_regions
+            except UiaBridgeError as exc:
+                print(f"uia_fallback={exc.code}", file=sys.stderr)
+        if not els and target_hwnd is not None:
+            els, sec_regions = inspect_window_controls_with_masks(target_hwnd, origin=(vd.x, vd.y))
+        executor.update_elements(els)
+        executor.secure_regions = sec_regions
+        snap_seq += 1
+        await send_op(
+            "runtime.elements",
+            {
+                "snapshot_id": f"snap-{snap_seq}",
+                "frame_width": vd.width,
+                "frame_height": vd.height,
+                "elements": els,
+            },
+        )
+
+    async def _send_one_frame() -> bool:
+        nonlocal warned_capture
+        if not is_windows():
+            return False
+        if bound_proc is not None and not verify_process_alive(bound_proc):
+            released = executor.release_all()
+            await send_op("emergency.stop", {"reason": "hook_lost", "released_inputs": released})
+            stop_flag.set()
+            print("scope_fail_closed=bound_process_exited")
+            return False
+        try:
+            # H8: Capture full virtual desktop across all connected displays.
+            img, (ox, oy) = capture_virtual_desktop()
+            flags = MediaFlags.NONE
+            if scope == "app_only" and bound_wins:
+                rel_rects = [(w.bounds[0] - ox, w.bounds[1] - oy, w.bounds[2], w.bounds[3]) for w in bound_wins]
+                img = mask_outside_rects(img, rel_rects)
+                flags |= MediaFlags.APP_ONLY_MASKED
+            keep, changed, _ = gate.should_keep(img.to_grayscale_thumb(), time.monotonic())
+            if keep:
+                if not changed:
+                    flags |= MediaFlags.HEARTBEAT
+                blob = encode_media_frame(MediaKind.FRAME_JPEG, img.encode_jpeg(), int(time.monotonic() * 1e6), flags)
+                await peer.send_bytes(blob)
+            return True
+        except Exception as exc:
+            if not warned_capture:
                 print(f"capture_warning={exc}", file=sys.stderr)
+                warned_capture = True
+            return not isinstance(exc, ModuleNotFoundError)
+
+    async def _frame_streamer() -> None:
+        while not stop_flag.is_set():
+            ok = await _send_one_frame()
+            if not ok:
+                return
             await asyncio.sleep(frame_interval_s)
 
     bg_tasks: list[asyncio.Task[None]] = []
@@ -148,7 +201,8 @@ async def run_session(
             raise RuntimeError("engine ownership proof failed; aborting before first frame")
 
         hosted = list(ready["payload"].get("egress_services", []))
-        print(f"verified engine | mode={mode} scope={scope} hosted_services={hosted}")
+        needs_vision = bool(ready["payload"].get("needs_vision", bool(hosted)))
+        print(f"verified engine | mode={mode} scope={scope} hosted_services={hosted} needs_vision={needs_vision}")
 
         # Explicit egress consent before sending first frame to any cloud service.
         if hosted and not consent.is_cleared(hosted):
@@ -159,39 +213,41 @@ async def run_session(
                 return 2
             await send_op("runtime.consent", {"accepted_services": hosted})
 
-        # Send initial sanitized accessibility snapshot (password controls excluded).
-        if target_hwnd is not None:
-            els, _secure_regions = inspect_window_controls_with_masks(target_hwnd)
-            executor.update_elements(els)
-            await send_op(
-                "runtime.elements",
-                {
-                    "snapshot_id": "snap-1",
-                    "frame_width": primary_display_size()[0],
-                    "frame_height": primary_display_size()[1],
-                    "elements": els,
-                },
-            )
+        # Send initial sanitized UIA accessibility snapshot (password controls excluded).
+        await _send_element_snapshot()
 
         if not prompt:
             print("connection_check=ok (no prompt sent)")
             return 0
 
-        # Start concurrent Esc killswitch & continuous change-gated frame streaming.
+        # Start concurrent Esc killswitch; capture frames for hosted OR local vision models (H16).
         bg_tasks.append(asyncio.create_task(_esc_monitor()))
-        bg_tasks.append(asyncio.create_task(_frame_streamer()))
+        if needs_vision:
+            if await _send_one_frame():
+                bg_tasks.append(asyncio.create_task(_frame_streamer()))
 
-        await send_op("user.prompt", {"text": prompt, "source": "typed"})
+        # H6: Attach real live cursor position so instant "click"/"scroll" act at pointer.
+        cx, cy = get_cursor_position()
+        await send_op("user.prompt", {"text": prompt, "source": "typed", "pointer_xy": [cx, cy]})
         while not stop_flag.is_set():
-            msg = await asyncio.wait_for(peer.recv(), timeout=15.0)
-            if msg is None:
+            try:
+                msg = await asyncio.wait_for(peer.recv(), timeout=60.0)
+            except asyncio.TimeoutError:
+                print("engine_timeout=no response within 60s", file=sys.stderr)
+                return 1
+            if msg is None or stop_flag.is_set():
                 break
             env = json.loads(str(msg[1]))
             op = env.get("op")
             if op == "action.dispatch":
+                if stop_flag.is_set():
+                    break
                 p = env["payload"]
-                ack = executor.execute(p["verb"], p["args"], simulate=bool(p["simulate"]))
+                ack = await asyncio.to_thread(executor.execute, p["verb"], p["args"], simulate=bool(p["simulate"]))
                 await send_op("action.ack", {"action_id": p["action_id"], **ack})
+                # Refresh UIA tree after mutating action so the next planner turn sees fresh UI state (C1/H4).
+                if ack.get("ok") and p["verb"] in {"tap", "fill", "select", "pointer_tap", "launch", "close_app", "chord"}:
+                    await _send_element_snapshot()
             elif op == "approval.ask":
                 p = env["payload"]
                 approved = False
@@ -200,15 +256,26 @@ async def run_session(
                     approved = ans == "y"
                 await send_op("approval.answer", {"approval_id": p["approval_id"], "approved": approved})
             elif op == "job.status":
-                print(f"job_status={env['payload']}")
-                return 0 if env["payload"].get("status") == "completed" else 1
+                payload = env["payload"]
+                print(f"job_status={payload}")
+                status = str(payload.get("status", ""))
+                summary = str(payload.get("summary", ""))
+                if status != "completed":
+                    return 1
+                # Return distinct exit code 3 when demo planner only previewed without executing anything.
+                if summary.startswith("Previewed goal:") and int(payload.get("executed", 0)) == 0:
+                    return 3
+                return 0
     finally:
         stop_flag.set()
+        thread_stop.set()
         for t in bg_tasks:
             t.cancel()
         if bg_tasks:
             await asyncio.gather(*bg_tasks, return_exceptions=True)
         executor.release_all()
+        if uia_bridge is not None:
+            uia_bridge.close()
         await peer.close()
     return 0
 

@@ -16,10 +16,10 @@ MAX_ELEMENT_ID = 100_000
 ELEMENT_VERBS = frozenset({"tap", "fill", "select"})
 POINTER_VERBS = frozenset({"pointer_move", "pointer_tap", "pointer_drag", "wheel"})
 KEY_VERBS = frozenset({"input", "chord", "key_hold", "key_up"})
-SYSTEM_VERBS = frozenset({"pause", "launch", "zoom_region", "capture_copy", "ground"})
+SYSTEM_VERBS = frozenset({"pause", "launch", "close_app", "zoom_region", "capture_copy", "ground"})
 COACH_VERBS = frozenset({"marker", "ring", "link", "shade", "box", "ellipse", "step_badge", "card", "wipe"})
 META_VERBS = frozenset({"reply", "complete", "memo"})
-MUTATING_VERBS = ELEMENT_VERBS | POINTER_VERBS | KEY_VERBS | frozenset({"launch", "capture_copy"})
+MUTATING_VERBS = ELEMENT_VERBS | POINTER_VERBS | KEY_VERBS | frozenset({"launch", "close_app", "capture_copy"})
 COACH_ALLOWED = COACH_VERBS | META_VERBS | frozenset({"pause", "zoom_region"})
 
 _KEY_ALIASES: dict[str, str] = {
@@ -88,14 +88,30 @@ class ParseRejection:
 
 
 def _unescape(body: str) -> str:
+    """Unescape only standard quotes/newlines while preserving Windows paths like C:\\Users\\me."""
     out: list[str] = []
     i = 0
     while i < len(body):
         ch = body[i]
         if ch == "\\" and i + 1 < len(body):
             nxt = body[i + 1]
-            out.append({"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}.get(nxt, nxt))
-            i += 2
+            if nxt in {'"', "\\"}:
+                out.append(nxt)
+                i += 2
+                continue
+            if nxt in {"n", "t", "r"}:
+                # Preserve Windows path segments like \new or \temp (preceded by ':' or letter\word).
+                prev = out[-1] if out else ""
+                if prev.isalnum() or prev == ":":
+                    out.append(ch)
+                    i += 1
+                    continue
+                out.append({"n": "\n", "t": "\t", "r": "\r"}[nxt])
+                i += 2
+                continue
+            # Keep literal backslash for unknown escapes (e.g. \Users, \Windows).
+            out.append(ch)
+            i += 1
             continue
         out.append(ch)
         i += 1
@@ -283,7 +299,7 @@ def parse_action_line(
             return ParseRejection(raw=cleaned, reason=f"pause must be 0..{MAX_PAUSE_MS} ms", line_index=line_index)
         return ActionNode(verb=verb, args={"ms": ms}, raw=cleaned, line_index=line_index)
 
-    if verb in {"launch", "ground", "reply", "complete", "memo", "card"}:
+    if verb in {"launch", "close_app", "ground", "reply", "complete", "memo", "card"}:
         q = _split_quoted(rest)
         if q is None or q[1]:
             return ParseRejection(raw=cleaned, reason=f"{verb} requires quoted string", line_index=line_index)

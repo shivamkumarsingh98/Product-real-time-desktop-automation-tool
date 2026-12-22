@@ -107,13 +107,14 @@ def primary_display_size() -> tuple[int, int]:
     return int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
 
 
-def capture_primary_display() -> CapturedImage:
-    """Capture primary display via Win32 GDI BitBlt into top-down RGB24 bytes."""
+def capture_rect(x: int, y: int, width: int, height: int) -> CapturedImage:
+    """Capture any virtual-desktop rectangle via Win32 GDI BitBlt (supports secondary/negative monitors)."""
     if not is_windows():
         raise RuntimeError("GDI screen capture is only available on Windows")
+    if width <= 0 or height <= 0:
+        raise ValueError("capture rectangle dimensions must be > 0")
     user32 = ctypes.windll.user32  # type: ignore[attr-defined]
     gdi32 = ctypes.windll.gdi32  # type: ignore[attr-defined]
-    width, height = primary_display_size()
     screen_dc = user32.GetDC(0)
     if not screen_dc:
         raise RuntimeError("GetDC(0) failed")
@@ -121,7 +122,7 @@ def capture_primary_display() -> CapturedImage:
     bmp = gdi32.CreateCompatibleBitmap(screen_dc, width, height)
     old_bmp = gdi32.SelectObject(mem_dc, bmp)
     try:
-        if not gdi32.BitBlt(mem_dc, 0, 0, width, height, screen_dc, 0, 0, SRCCOPY):
+        if not gdi32.BitBlt(mem_dc, 0, 0, width, height, screen_dc, int(x), int(y), SRCCOPY):
             raise RuntimeError("BitBlt screen capture failed")
         bmi = BITMAPINFO()
         bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
@@ -145,3 +146,17 @@ def capture_primary_display() -> CapturedImage:
         gdi32.DeleteObject(bmp)
         gdi32.DeleteDC(mem_dc)
         user32.ReleaseDC(0, screen_dc)
+
+
+def capture_primary_display() -> CapturedImage:
+    """Capture primary display via Win32 GDI BitBlt into top-down RGB24 bytes."""
+    width, height = primary_display_size()
+    return capture_rect(0, 0, width, height)
+
+
+def capture_virtual_desktop() -> tuple[CapturedImage, tuple[int, int]]:
+    """Capture all connected displays as one virtual desktop image; returns (image, (origin_x, origin_y))."""
+    from .displays import virtual_desktop_bounds
+
+    vd = virtual_desktop_bounds()
+    return capture_rect(vd.x, vd.y, vd.width, vd.height), (vd.x, vd.y)

@@ -1,0 +1,52 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "1. Windows Control Shell (GUI)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/apps/windows/shell_app.py",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "2. Companion Overlay Preview (GUI)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/apps/windows/overlay_ui.py",
+      "args": ["--preview"],
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "3. Fixture App (GUI)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/fixtures/test-app-windows/fixture_app.py",
+      "args": ["--gui"],
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "4. Engine WebSocket Server (Demo)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "deskpilot_engine",
+      "args": ["--serve", "--port", "9420", "--provider", "demo:scripted"],
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}\\engine\\src",
+        "DESKPILOT_OWNER_TOKEN": "deskpilot-local-dev-token-1234567890"
+      },
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "5. Windows Runtime Client (Simulate)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "deskpilot_win.runner",
+      "args": ["--port", "9420", "--mode", "simulate", "--text", "scroll down 2"],
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}\\runtime\\python_windows;${workspaceFolder}\\engine\\src",
+        "DESKPILOT_OWNER_TOKEN": "deskpilot-local-dev-token-1234567890"
+      },
+      "console": "integratedTerminal"
+    }
+  ]
+}

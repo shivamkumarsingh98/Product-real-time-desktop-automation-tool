@@ -11,8 +11,15 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "engine" / "src"))
 sys.path.insert(0, str(ROOT / "runtime" / "python_windows"))
 
+from deskpilot_engine.config import Platform
+from deskpilot_engine.router import route_instant
 from deskpilot_win.capture import CapturedImage, encode_bmp_rgb24, mask_outside_rects
-from deskpilot_win.input_executor import WindowsExecutor, build_unicode_key_pair
+from deskpilot_win.input_executor import (
+    WindowsExecutor,
+    build_unicode_key_pair,
+    matches_close_target,
+    resolve_windows_launch_target,
+)
 from deskpilot_win.killswitch import EscapeStopTracker
 from deskpilot_win.process_identity import bind_target_app
 from deskpilot_win.uia_reader import classify_win32_role, is_password_style
@@ -77,7 +84,7 @@ class WindowsRuntimeTests(unittest.TestCase):
         self.assertEqual(up.union.ki.dwExtraInfo, DESKPILOT_EVENT_TAG)
         self.assertEqual(down.union.ki.wScan, ord("A"))
         # On 64-bit Windows, INPUT must be 40 bytes.
-        if ctypes.sizeof(ctypes.c_void_p) == 8:
+        if sys.platform == "win32" and ctypes.sizeof(ctypes.c_void_p) == 8:
             self.assertEqual(ctypes.sizeof(INPUT), 40)
 
     def test_shared_container_apps_blocked(self) -> None:
@@ -85,6 +92,29 @@ class WindowsRuntimeTests(unittest.TestCase):
             bind_target_app("WindowsTerminal.exe")
         with self.assertRaises(ValueError):
             bind_target_app("ApplicationFrameHost")
+
+    def test_app_aliases_article_stripping_and_close_routing(self) -> None:
+        self.assertEqual(resolve_windows_launch_target("Paint"), "mspaint.exe")
+        self.assertEqual(resolve_windows_launch_target("Microsoft Paint"), "mspaint.exe")
+        self.assertEqual(resolve_windows_launch_target("calculator"), "calc.exe")
+        self.assertEqual(resolve_windows_launch_target("WhatsApp"), "whatsapp:")
+        self.assertEqual(resolve_windows_launch_target("Calendar"), "outlookcal:")
+
+        self.assertEqual(route_instant("Open the calculator.", platform=Platform.WINDOWS).args["text"], "calculator")  # type: ignore[union-attr]
+        self.assertEqual(route_instant("Open Chrome browser.", platform=Platform.WINDOWS).args["text"], "Chrome")  # type: ignore[union-attr]
+        close_np = route_instant("Close notepad", platform=Platform.WINDOWS)
+        self.assertIsNotNone(close_np)
+        self.assertEqual(close_np.verb, "close_app")  # type: ignore[union-attr]
+        self.assertEqual(close_np.args["text"], "notepad")  # type: ignore[union-attr]
+        close_ex = route_instant("close the excel app", platform=Platform.WINDOWS)
+        self.assertEqual(close_ex.verb, "close_app")  # type: ignore[union-attr]
+        self.assertEqual(close_ex.args["text"], "excel")  # type: ignore[union-attr]
+        self.assertIsNone(route_instant("close the action", platform=Platform.WINDOWS))
+
+        self.assertTrue(matches_close_target("notepad", "Notepad.exe", "Untitled - Notepad"))
+        self.assertTrue(matches_close_target("calculator", "CalculatorApp.exe", "Calculator"))
+        self.assertTrue(matches_close_target("excel", "EXCEL.EXE", "Book1 - Excel"))
+        self.assertFalse(matches_close_target("notepad", "chrome.exe", "Google"))
 
 
 if __name__ == "__main__":

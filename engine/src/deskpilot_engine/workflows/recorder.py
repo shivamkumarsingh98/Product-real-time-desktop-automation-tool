@@ -93,8 +93,15 @@ def resolve_workflow_step(
     *,
     elements: list[dict[str, Any]],
     prompt_args: list[str],
+    expected_app: str | None = None,
+    active_app: str | None = None,
 ) -> ActionNode | None:
     """Resolve one saved step to an ActionNode, or None to hand back to the AI planner."""
+    if expected_app and active_app:
+        exp_norm = expected_app.strip().lower().removesuffix(".exe").removesuffix(".app")
+        act_norm = active_app.strip().lower().removesuffix(".exe").removesuffix(".app")
+        if exp_norm != act_norm:
+            return None
     if step.kind == "planner_handoff":
         return None
     matches = [

@@ -93,3 +93,43 @@ def inspect_window_controls(hwnd: int, *, origin: tuple[int, int] = (0, 0), max_
     """Enumerate schema-valid child Win32 controls (password controls omitted)."""
     elements, _ = inspect_window_controls_with_masks(hwnd, origin=origin, max_items=max_items)
     return elements
+
+
+def invoke_foreground_button_uia(button_name: str, *, timeout_s: float = 4.0) -> bool:
+    """Invoke a named button in the active foreground window via built-in .NET UIAutomationClient.
+
+    Works on modern WinUI 3 dialogs (e.g. Windows 11 Notepad 'Don't save', 'Cancel',
+    Camera 'Take photo') without requiring any third-party Python packages.
+    """
+    import subprocess
+
+    target = button_name.strip()
+    if not is_windows() or not target or len(target) > 80:
+        return False
+    escaped = target.replace("'", "''")
+    script = (
+        "Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; "
+        "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; "
+        "public static class WinFg { [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); }'; "
+        "$hwnd = [WinFg]::GetForegroundWindow(); "
+        "if ($hwnd -eq [IntPtr]::Zero) { exit 1 }; "
+        "$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd); "
+        "$cond = New-Object System.Windows.Automation.AndCondition("
+        "  (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),"
+        f"  (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '{escaped}'))"
+        "); "
+        "$btn = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond); "
+        "if ($null -eq $btn) { exit 2 }; "
+        "$inv = $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern); "
+        "$inv.Invoke(); exit 0"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", script],
+            capture_output=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False

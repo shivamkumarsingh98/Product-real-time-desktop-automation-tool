@@ -238,6 +238,48 @@ class WebSocketE2ETests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await peer.close()
 
+    async def test_provider_error_stops_on_turn_one_cleanly(self) -> None:
+        class _FailingProvider:
+            name = "openrouter:bad-key"
+            timing = ScriptedDemoProvider().timing
+
+            async def stream_turn(self, request: Any) -> Any:
+                raise RuntimeError("HTTP 401 from openrouter")
+                yield  # pragma: no cover
+
+        token = generate_owner_token()
+        coord = SessionCoordinator(owner_token=token, provider=_FailingProvider())
+        server, port = await start_ws_server("127.0.0.1", 0, coord.handle_peer)
+        async with server:
+            peer = await connect_ws_client("127.0.0.1", port)
+            try:
+                nonce = generate_nonce()
+                await peer.send_text(
+                    _make_env(
+                        "session.open",
+                        1,
+                        "s-err",
+                        {
+                            "platform": "windows",
+                            "mode": "control",
+                            "scope": "display",
+                            "capabilities": [],
+                            "client_nonce": nonce,
+                            "client_proof": client_proof(token, nonce),
+                        },
+                    )
+                )
+                await asyncio.wait_for(peer.recv(), timeout=2.0)  # session.ready
+                await peer.send_text(_make_env("user.prompt", 2, "s-err", {"text": "do complex thing", "source": "typed"}))
+                msg = await asyncio.wait_for(peer.recv(), timeout=2.0)
+                env = json.loads(str(msg[1]))
+                self.assertEqual(env["op"], "job.status")
+                self.assertEqual(env["payload"]["status"], "error")
+                self.assertEqual(env["payload"]["turns"], 1)
+                self.assertIn("401", env["payload"]["summary"])
+            finally:
+                await peer.close()
+
 
 if __name__ == "__main__":
     unittest.main()

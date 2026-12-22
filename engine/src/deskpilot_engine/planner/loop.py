@@ -18,6 +18,7 @@ from ..verifier import FastVerifier
 
 DispatchFn = Callable[[str, ActionNode, bool], Awaitable[dict[str, Any]]]
 ApprovalFn = Callable[[str, ActionNode, PolicyResult], Awaitable[bool]]
+ObserveFn = Callable[[], tuple[bytes | None, list[dict[str, Any]], tuple[int, int]]]
 
 
 @dataclass
@@ -65,20 +66,14 @@ class PlannerLoop:
         frame_size: tuple[int, int] = (1920, 1080),
         history_notes: str = "",
         app_notes: str = "",
+        observe_fn: ObserveFn | None = None,
     ) -> RunReport:
         report = RunReport(status="max_turns")
         started = time.monotonic()
         consecutive_refused_turns = 0
-        # Exclude password/secure elements before sending context to any provider.
-        safe_elements = [el for el in elements if not el.get("is_password")]
-        elem_index = {int(el["id"]): el for el in safe_elements if "id" in el}
-
-        fenced_parts: list[str] = []
-        if history_notes:
-            fenced_parts.append(fence_untrusted("history", history_notes))
-        if app_notes:
-            fenced_parts.append(fence_untrusted("app_notes", app_notes))
-        fenced_context = "\n".join(fenced_parts)
+        turn_feedback_log: list[str] = []
+        last_turn_signature: tuple[str, ...] | None = None
+        repeat_count = 0
 
         for turn in range(1, self._settings.max_turns + 1):
             if self._stop_event.is_set():
@@ -90,12 +85,30 @@ class PlannerLoop:
                 report.summary = "session time budget exceeded"
                 return report
 
+            # Refresh frame and elements on every turn when a live observer is provided.
+            if observe_fn is not None:
+                cur_frame, cur_elements, cur_size = observe_fn()
+            else:
+                cur_frame, cur_elements, cur_size = frame_jpeg, elements, frame_size
+
+            safe_elements = [el for el in cur_elements if not el.get("is_password")]
+            elem_index = {int(el["id"]): el for el in safe_elements if "id" in el}
+
+            fenced_parts: list[str] = []
+            if history_notes:
+                fenced_parts.append(fence_untrusted("history", history_notes))
+            if app_notes:
+                fenced_parts.append(fence_untrusted("app_notes", app_notes))
+            if turn_feedback_log:
+                fenced_parts.append(fence_untrusted("previous_actions", "\n".join(turn_feedback_log[-12:])))
+            fenced_context = "\n".join(fenced_parts)
+
             report.turns = turn
             req = PlannerRequest(
                 goal=goal,
                 platform=self._platform.value,
                 mode=self._mode.value,
-                frame_jpeg=frame_jpeg,
+                frame_jpeg=cur_frame,
                 elements=safe_elements,
                 fenced_context=fenced_context,
                 turn_index=turn,
@@ -103,15 +116,18 @@ class PlannerLoop:
             parser = ActionStreamParser(
                 mode=self._mode,
                 elements=elem_index if elem_index else None,
-                frame_size=frame_size,
+                frame_size=cur_size,
                 grid=CoordinateGrid.PIXELS,
             )
             dedup = RetryDedupGuard()
             turn_executed = 0
+            turn_failed = 0
             turn_refused = 0
+            turn_commands: list[str] = []
             completed_msg: str | None = None
 
             queue: asyncio.Queue[ActionNode | ParseRejection | None] = asyncio.Queue()
+            producer_error: list[Exception] = []
 
             async def _producer() -> None:
                 try:
@@ -126,6 +142,10 @@ class PlannerLoop:
                     if not self._stop_event.is_set():
                         for item in parser.flush():
                             await queue.put(item)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    producer_error.append(exc)
                 finally:
                     await queue.put(None)
 
@@ -153,11 +173,12 @@ class PlannerLoop:
                     # Check even if caller omitted password flag from elem_index.
                     if target_el is None and "element_id" in item.args:
                         raw_match = next(
-                            (e for e in elements if int(e.get("id", -1)) == int(item.args["element_id"])), None
+                            (e for e in cur_elements if int(e.get("id", -1)) == int(item.args["element_id"])), None
                         )
                         if raw_match and raw_match.get("is_password"):
                             turn_refused += 1
                             report.blocked += 1
+                            turn_feedback_log.append(f"turn {turn}: BLOCKED {item.raw} (secure field)")
                             continue
 
                     scorer = None
@@ -170,18 +191,21 @@ class PlannerLoop:
                         mode=self._mode,
                         platform=self._platform,
                         target_element=target_el,
+                        elements=safe_elements,
                         confirmations_enabled=self._settings.require_confirmations,
                         risk_scorer=scorer,
                     )
                     if verdict.decision == Decision.BLOCK:
                         turn_refused += 1
                         report.blocked += 1
+                        turn_feedback_log.append(f"turn {turn}: BLOCKED {item.raw} ({verdict.reason})")
                         continue
                     if verdict.decision == Decision.CONFIRM:
                         approved = await self._approval_fn(f"appr-{uuid.uuid4().hex[:8]}", item, verdict)
                         if not approved:
                             turn_refused += 1
                             report.denied += 1
+                            turn_feedback_log.append(f"turn {turn}: DENIED {item.raw}")
                             continue
 
                     action_id = f"act-{uuid.uuid4().hex[:8]}"
@@ -191,6 +215,12 @@ class PlannerLoop:
                     t_disp = time.monotonic()
                     report.executed += 1
                     turn_executed += 1
+                    turn_commands.append(item.raw)
+                    ok = bool(ack.get("ok", True))
+                    detail = str(ack.get("detail", ""))
+                    turn_feedback_log.append(
+                        f"turn {turn}: {'OK' if ok else 'FAILED'} {item.raw}" + (f" ({detail})" if detail else "")
+                    )
 
                     trace = ActionTrace(
                         turn=turn,
@@ -203,7 +233,8 @@ class PlannerLoop:
                         t_dispatched=t_disp,
                     )
                     report.traces.append(trace)
-                    if not ack.get("ok", True):
+                    if not ok:
+                        turn_failed += 1
                         turn_refused += 1
             finally:
                 if not producer_task.done():
@@ -213,16 +244,36 @@ class PlannerLoop:
                     except asyncio.CancelledError:
                         pass
 
+            if producer_error:
+                err_msg = str(producer_error[0])
+                report.status = "error"
+                report.summary = err_msg
+                report.error = err_msg
+                return report
+
             if completed_msg is not None:
                 report.status = "completed"
                 report.summary = completed_msg
                 return report
 
-            if turn_executed == 0 and turn_refused > 0:
+            if turn_commands:
+                sig = tuple(turn_commands)
+                if sig == last_turn_signature:
+                    repeat_count += 1
+                    if repeat_count >= 1:
+                        report.status = "stuck"
+                        report.summary = "planner repeated identical commands without completing"
+                        return report
+                else:
+                    last_turn_signature = sig
+                    repeat_count = 0
+
+            no_progress = (turn_executed == 0 and turn_refused > 0) or (turn_executed > 0 and turn_failed == turn_executed)
+            if no_progress:
                 consecutive_refused_turns += 1
                 if consecutive_refused_turns >= self._settings.max_consecutive_refusals:
                     report.status = "stuck"
-                    report.summary = "every action in consecutive turns was refused"
+                    report.summary = "every action in consecutive turns was refused or failed"
                     return report
             else:
                 consecutive_refused_turns = 0

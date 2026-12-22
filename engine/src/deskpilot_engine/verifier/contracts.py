@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Protocol, runtime_checkable
@@ -39,7 +40,8 @@ class FastVerifier(Protocol):
     def goal_reached(self, goal: str, observation_text: str) -> VerifierResult: ...
 
 
-_HIGH_RISK_WORDS = ("delete", "remove", "pay", "transfer", "send", "purchase", "format", "uninstall")
+_HIGH_RISK_WORDS = ("delete", "remove", "pay", "transfer", "send", "purchase", "format", "uninstall", "wipe")
+_HIGH_RISK_RE = re.compile(r"\b(?:" + "|".join(_HIGH_RISK_WORDS) + r")\b", re.I)
 
 
 class OfflineHeuristicVerifier:
@@ -48,13 +50,12 @@ class OfflineHeuristicVerifier:
     name = "offline:heuristic"
 
     def score_risk(self, action: ActionNode, element: dict[str, Any] | None) -> float:
-        haystack = action.raw.lower()
+        haystack = action.raw
         if element:
-            haystack += " " + str(element.get("name", "")).lower()
-            haystack += " " + str(element.get("dialog_context", "")).lower()
-        for word in _HIGH_RISK_WORDS:
-            if word in haystack:
-                return 3.5
+            haystack += " " + str(element.get("name", ""))
+            haystack += " " + str(element.get("dialog_context", ""))
+        if _HIGH_RISK_RE.search(haystack):
+            return 3.5
         return 0.5
 
     def is_addressed(self, transcript: str) -> VerifierResult:
