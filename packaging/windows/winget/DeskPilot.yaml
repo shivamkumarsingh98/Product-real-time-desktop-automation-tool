@@ -10,8 +10,8 @@ ShortDescription: Privacy-first voice and UI automation assistant for Windows
 Installers:
   - Architecture: x64
     InstallerType: inno
-    InstallerUrl: https://github.com/<OWNER>/<REPO>/releases/download/v0.1.0/DeskPilot-Setup.exe
-    InstallerSha256: <SHA256_OF_DESKPILOT_SETUP_EXE>
+    InstallerUrl: https://github.com/shivamkumarsingh98/Product-real-time-desktop-automation-tool/releases/download/v0.1.0/DeskPilot-Setup.exe
+    InstallerSha256: ECACF4AB61D8BF3F78B63FA148CEDF83AAEC38151C171F6F5C6C12CB00BA0796
     Scope: user
     InstallerSwitches:
       Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART

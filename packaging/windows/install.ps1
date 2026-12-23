@@ -1,9 +1,9 @@
 # DeskPilot One-Line Windows Installer (PowerShell)
-# Usage: irm https://github.com/<OWNER>/<REPO>/releases/latest/download/install.ps1 | iex
+# Usage: irm https://github.com/shivamkumarsingh98/Product-real-time-desktop-automation-tool/releases/latest/download/install.ps1 | iex
 
 $ErrorActionPreference = "Stop"
 
-$Repo = if ($env:DESKPILOT_REPO) { $env:DESKPILOT_REPO } else { "<OWNER>/<REPO>" }
+$Repo = if ($env:DESKPILOT_REPO) { $env:DESKPILOT_REPO } else { "shivamkumarsingh98/Product-real-time-desktop-automation-tool" }
 $InstallerUrl = "https://github.com/$Repo/releases/latest/download/DeskPilot-Setup.exe"
 $TmpInstaller = Join-Path $env:TEMP "DeskPilot-Setup.exe"
 
