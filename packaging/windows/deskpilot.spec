@@ -40,8 +40,21 @@ exe = EXE(
     upx=False,
     console=True,
 )
+exe_gui = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="deskpilot-gui",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+)
 coll = COLLECT(
     exe,
+    exe_gui,
     a.binaries,
     a.datas,
     strip=False,

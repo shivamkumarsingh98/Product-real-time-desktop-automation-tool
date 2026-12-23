@@ -15,7 +15,7 @@ from deskpilot_engine.router.actionable_gate import is_actionable_command
 from deskpilot_win.app_logging import get_app_logger
 from deskpilot_win.deskpilot_cli import compute_adaptive_vad_threshold
 from deskpilot_win.privacy_telemetry import build_github_issue_url
-from deskpilot_win.voice_runner import cap_tts_words
+from deskpilot_win.voice_runner import cap_tts_words, parse_yes_no_voice
 
 
 class TestV020UxAndSafety(unittest.TestCase):
@@ -62,6 +62,17 @@ class TestV020UxAndSafety(unittest.TestCase):
             for h in list(log.handlers):
                 h.close()
                 log.removeHandler(h)
+
+    def test_voice_yes_no_confirmation_parser(self) -> None:
+        self.assertTrue(parse_yes_no_voice("yes"))
+        self.assertTrue(parse_yes_no_voice("Yes, please."))
+        self.assertTrue(parse_yes_no_voice("haan"))
+        self.assertTrue(parse_yes_no_voice("okay"))
+        self.assertFalse(parse_yes_no_voice("no"))
+        self.assertFalse(parse_yes_no_voice("no, yes"))
+        self.assertFalse(parse_yes_no_voice("nahi"))
+        self.assertFalse(parse_yes_no_voice(""))
+        self.assertFalse(parse_yes_no_voice("maybe later"))
 
 
 if __name__ == "__main__":

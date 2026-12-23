@@ -65,6 +65,7 @@ async def run_session(
     accept_consent: bool = False,
     frame_interval_s: float = 0.5,
     on_agent_reply: object | None = None,
+    on_confirm_ask: object | None = None,
     shared_uia_bridge: UiaBridge | None = None,
 ) -> int:
     enable_per_monitor_dpi_awareness()
@@ -285,13 +286,35 @@ async def run_session(
             elif op == "approval.ask":
                 p = env["payload"]
                 summary_str = str(p.get("summary", ""))
+                reason_str = str(p.get("reason", ""))
                 approved = False
                 if auto_approve_close and summary_str.startswith("close_app "):
                     approved = True
                     print(f"auto_approved={summary_str} (graceful WM_CLOSE)")
+                elif callable(on_confirm_ask):
+                    approved = bool(await asyncio.to_thread(on_confirm_ask, summary_str, reason_str))
                 elif not auto_deny:
-                    ans = input(f"APPROVE '{summary_str}' ({p['reason']})? [y/N]: ").strip().lower()
-                    approved = ans == "y"
+                    if sys.stdin is not None and sys.stdin.isatty():
+                        try:
+                            ans = input(f"APPROVE '{summary_str}' ({reason_str})? [y/N]: ").strip().lower()
+                            approved = ans == "y"
+                        except (EOFError, OSError):
+                            approved = False
+                    elif is_windows():
+                        # Headless / floating pill mode: show native Windows Yes/No dialog instead of crashing on EOF.
+                        import ctypes
+
+                        MB_YESNO = 0x00000004
+                        MB_ICONQUESTION = 0x00000020
+                        MB_TOPMOST = 0x00040000
+                        IDYES = 6
+                        res = ctypes.windll.user32.MessageBoxW(  # type: ignore[attr-defined]
+                            0,
+                            f"Allow this action?\n\n{summary_str}\n\nReason: {reason_str}",
+                            "DeskPilot Confirmation",
+                            MB_YESNO | MB_ICONQUESTION | MB_TOPMOST,
+                        )
+                        approved = int(res) == IDYES
                 await send_op("approval.answer", {"approval_id": p["approval_id"], "approved": approved})
             elif op == "job.status":
                 payload = env["payload"]

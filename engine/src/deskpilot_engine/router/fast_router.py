@@ -274,7 +274,7 @@ def route_instant(
 
     if (m := _CLOSE_RE.match(s)) is not None:
         raw_target = m.group(1).strip()
-        if _MULTI_CLAUSE.search(raw_target) or len(raw_target) > 80:
+        if _MULTI_CLAUSE.search(raw_target) or "." in raw_target or len(raw_target) > 80:
             return None
         target = _clean_app_phrase(raw_target)
         if not target or target.lower() in {"action", "this", "it"}:

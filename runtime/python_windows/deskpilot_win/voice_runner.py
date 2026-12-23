@@ -111,6 +111,28 @@ def _try_direct_windows_tool(text: str) -> tuple[bool, str]:
     return False, ""
 
 
+_YES_WORDS = frozenset({"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "allow", "haan", "ha"})
+_NO_WORDS = frozenset({"no", "nope", "nah", "cancel", "stop", "deny", "nahi", "na", "mat"})
+
+
+def parse_yes_no_voice(transcript: str) -> bool:
+    """Parse a spoken yes/no confirmation strictly (fail-safe: ambiguous/silence returns False)."""
+    tokens = [w.strip(".,!?;:\"'").lower() for w in transcript.split() if w.strip(".,!?;:\"'")]
+    if not tokens:
+        return False
+    if any(t in _NO_WORDS for t in tokens):
+        return False
+    return any(t in _YES_WORDS for t in tokens)
+
+
+def _format_voice_confirm_prompt(summary: str) -> str:
+    s = summary.strip()
+    if s.startswith("close_app "):
+        target = s.removeprefix("close_app ").strip().strip('"')
+        return f"Close {target}? Say yes or no."
+    return "Confirm this action? Say yes or no."
+
+
 def cap_tts_words(text: str, max_words: int = 20) -> str:
     """Cap spoken TTS feedback to ~20 words so long LLM replies never freeze the mic."""
     words = text.strip().split()
@@ -334,6 +356,29 @@ def main(argv: list[str] | None = None) -> int:
                 speak_offline_windows(msg, blocking=True)
                 time.sleep(0.35)
 
+        def _on_confirm_voice(summary: str, _reason: str) -> bool:
+            if args.wav or not is_windows():
+                return False
+            question = _format_voice_confirm_prompt(summary)
+            print(f"voice_confirm={question}")
+            if args.speak:
+                speak_offline_windows(question, blocking=True)
+                time.sleep(0.25)
+            else:
+                print("Listening for 'yes' or 'no' (2.5s)...")
+            confirm_pcm = record_pcm16(2.5)
+            if not is_voiced_pcm16(confirm_pcm, threshold=args.vad_threshold):
+                print("voice_confirm_result=no (silence)")
+                return False
+            confirm_wav = encode_wav_pcm16(confirm_pcm)
+            try:
+                ans_text = cached_stt.transcribe_wav(confirm_wav)
+            except LocalSttError:
+                return False
+            approved = parse_yes_no_voice(ans_text)
+            print(f"voice_confirm_heard={ans_text!r} approved={approved}")
+            return approved
+
         t_sess0 = time.monotonic()
         rc = asyncio.run(
             run_session(
@@ -348,6 +393,7 @@ def main(argv: list[str] | None = None) -> int:
                 auto_approve_close=args.approve_close,
                 accept_consent=args.yes,
                 on_agent_reply=_on_reply,
+                on_confirm_ask=_on_confirm_voice if args.interactive_approve else None,
                 shared_uia_bridge=warm_uia,
             )
         )

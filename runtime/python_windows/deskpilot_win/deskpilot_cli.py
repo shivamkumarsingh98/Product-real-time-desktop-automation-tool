@@ -242,7 +242,13 @@ def cmd_ui(*, port: int = 9420, mode: str = "control") -> int:
             "--mode",
             mode,
         ]
-        active_proc[0] = subprocess.Popen(cmd, stdout=open(LOG_FILE, "a", encoding="utf-8"), stderr=subprocess.STDOUT)
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        active_proc[0] = subprocess.Popen(
+            cmd,
+            stdout=open(LOG_FILE, "a", encoding="utf-8"),
+            stderr=subprocess.STDOUT,
+            creationflags=creation_flags,
+        )
 
     def _stop() -> None:
         proc = active_proc[0]
