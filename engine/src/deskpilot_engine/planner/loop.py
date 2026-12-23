@@ -30,6 +30,7 @@ class RunReport:
     executed: int = 0
     blocked: int = 0
     denied: int = 0
+    blocked_reasons: list[str] = field(default_factory=list)
     traces: list[ActionTrace] = field(default_factory=list)
     error: str | None = None
 
@@ -127,6 +128,7 @@ class PlannerLoop:
             turn_failed = 0
             turn_refused = 0
             turn_commands: list[str] = []
+            turn_replied = False
             completed_msg: str | None = None
 
             queue: asyncio.Queue[ActionNode | ParseRejection | None] = asyncio.Queue()
@@ -165,14 +167,17 @@ class PlannerLoop:
                     if isinstance(item, ParseRejection):
                         turn_refused += 1
                         report.blocked += 1
+                        report.blocked_reasons.append(f"parse:{item.reason}")
                         continue
                     if item.verb == "complete":
                         completed_msg = str(item.args.get("text", "done"))
                         continue
                     if item.verb == "reply":
                         msg_text = str(item.args.get("text", "")).strip()
-                        if msg_text and self._reply_fn is not None:
-                            await self._reply_fn(msg_text)
+                        if msg_text:
+                            turn_replied = True
+                            if self._reply_fn is not None:
+                                await self._reply_fn(msg_text)
                         continue
                     if item.verb == "memo":
                         continue
@@ -206,6 +211,7 @@ class PlannerLoop:
                     if verdict.decision == Decision.BLOCK:
                         turn_refused += 1
                         report.blocked += 1
+                        report.blocked_reasons.append(f"{item.verb}:{verdict.reason}")
                         turn_feedback_log.append(f"turn {turn}: BLOCKED {item.raw} ({verdict.reason})")
                         continue
                     if verdict.decision == Decision.CONFIRM:
@@ -268,6 +274,10 @@ class PlannerLoop:
                 if report.executed == 0 and report.blocked > 0:
                     report.status = "blocked"
                     report.summary = "action was blocked by safety policy; nothing was executed"
+                    return report
+                if report.executed == 0 and turn_replied:
+                    report.status = "needs_input"
+                    report.summary = completed_msg or "waiting for user choice"
                     return report
                 report.status = "completed"
                 report.summary = completed_msg

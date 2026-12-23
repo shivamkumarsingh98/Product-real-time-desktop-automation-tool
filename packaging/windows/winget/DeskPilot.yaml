@@ -1,0 +1,19 @@
+# Winget manifest template (submit to https://github.com/microsoft/winget-pkgs after GitHub Release)
+# Replace <OWNER>/<REPO> and <SHA256_OF_DESKPILOT_SETUP_EXE> with real values from your release.
+
+PackageIdentifier: DeskPilot.DeskPilot
+PackageVersion: 0.1.0
+Publisher: DeskPilot
+PackageName: DeskPilot
+License: Proprietary
+ShortDescription: Privacy-first voice and UI automation assistant for Windows
+Installers:
+  - Architecture: x64
+    InstallerType: inno
+    InstallerUrl: https://github.com/<OWNER>/<REPO>/releases/download/v0.1.0/DeskPilot-Setup.exe
+    InstallerSha256: <SHA256_OF_DESKPILOT_SETUP_EXE>
+    Scope: user
+    InstallerSwitches:
+      Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+ManifestType: singleton
+ManifestVersion: 1.6.0

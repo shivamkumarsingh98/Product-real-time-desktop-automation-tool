@@ -102,14 +102,11 @@ class FasterWhisperLocalSTT:
     device: str = "cpu"
     compute_type: str = "int8"
     language: str | None = None
-    initial_prompt: str = (
-        "open notepad, close notepad, open fresh notepad, open paint, close paint, "
-        "open calculator, close calculator, open chrome, close chrome, "
-        "open whatsapp, close whatsapp, open excel, close excel, blank workbook, "
-        "open word, close word, blank document, open camera, close camera, take photo, "
-        "save, don't save, cancel, minimize, maximize, big screen, scroll down, scroll up, new tab, stop."
-    )
+    initial_prompt: str = "Desktop voice command."
     beam_size: int = 1
+    compression_ratio_threshold: float = 2.2
+    no_repeat_ngram_size: int = 3
+    repetition_penalty: float = 1.1
     _model: object | None = None
 
     def _ensure_model(self) -> object:
@@ -134,6 +131,11 @@ class FasterWhisperLocalSTT:
 
     def transcribe_wav(self, wav_bytes: bytes) -> str:
         """Decode PCM16 WAV into float32 numpy array directly (bypasses PyAV/ffmpeg entirely)."""
+        text, _lp, _ns = self.transcribe_wav_detailed(wav_bytes)
+        return text
+
+    def transcribe_wav_detailed(self, wav_bytes: bytes) -> tuple[str, float, float]:
+        """Return (text, avg_logprob, no_speech_prob) for confidence gating."""
         model = self._ensure_model()
         try:
             import numpy as np  # type: ignore[import-not-found]
@@ -164,8 +166,17 @@ class FasterWhisperLocalSTT:
             beam_size=self.beam_size,
             best_of=1,
             temperature=0.0,
+            compression_ratio_threshold=self.compression_ratio_threshold,
+            no_repeat_ngram_size=self.no_repeat_ngram_size,
+            repetition_penalty=self.repetition_penalty,
             vad_filter=True,
             condition_on_previous_text=False,
             no_speech_threshold=0.6,
         )
-        return " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        segs = list(segments)
+        text = " ".join(seg.text.strip() for seg in segs if seg.text.strip()).strip()
+        if not segs:
+            return text, -5.0, 1.0
+        avg_lp = sum(float(getattr(s, "avg_logprob", 0.0)) for s in segs) / len(segs)
+        max_ns = max(float(getattr(s, "no_speech_prob", 0.0)) for s in segs)
+        return text, avg_lp, max_ns

@@ -65,6 +65,7 @@ async def run_session(
     accept_consent: bool = False,
     frame_interval_s: float = 0.5,
     on_agent_reply: object | None = None,
+    shared_uia_bridge: UiaBridge | None = None,
 ) -> int:
     enable_per_monitor_dpi_awareness()
     bound_proc = None
@@ -81,7 +82,8 @@ async def run_session(
     import threading
 
     thread_stop = threading.Event()
-    uia_bridge: UiaBridge | None = UiaBridge() if is_windows() else None
+    owns_uia_bridge = shared_uia_bridge is None
+    uia_bridge: UiaBridge | None = shared_uia_bridge if shared_uia_bridge is not None else (UiaBridge() if is_windows() else None)
     executor = WindowsExecutor(mode=mode, target_hwnd=target_hwnd, stop_event=thread_stop, uia_bridge=uia_bridge)
     esc_tracker = EscapeStopTracker()
     gate = FrameChangeGate()
@@ -110,10 +112,11 @@ async def run_session(
 
     warned_capture = False
 
-    async def _send_element_snapshot() -> None:
+    async def _send_element_snapshot() -> int:
         nonlocal snap_seq
         if not is_windows():
-            return
+            return 0
+        t_snap = time.monotonic()
         vd = virtual_desktop_bounds()
         hwnd = int(target_hwnd or 0)
         els: list[dict] = []
@@ -131,8 +134,9 @@ async def run_session(
         executor.update_elements(els)
         executor.secure_regions = sec_regions
         snap_seq += 1
+        snap_ms = round((time.monotonic() - t_snap) * 1000.0)
         preview_names = [str(e.get("name", "")) for e in els if e.get("name")][:6]
-        print(f"ui_snapshot=#{snap_seq} elements={len(els)} sample={preview_names}")
+        print(f"ui_snapshot=#{snap_seq} elements={len(els)} uia_ms={snap_ms} sample={preview_names}")
         await send_op(
             "runtime.elements",
             {
@@ -142,6 +146,18 @@ async def run_session(
                 "elements": els,
             },
         )
+        return len(els)
+
+    async def _wait_for_window_ready(max_wait_s: float = 2.0, poll_s: float = 0.3) -> None:
+        """Poll UIA instead of sleeping blindly after launch; return once elements appear and stabilize."""
+        deadline = time.monotonic() + max_wait_s
+        last_count = -1
+        while time.monotonic() < deadline and not stop_flag.is_set():
+            await asyncio.sleep(poll_s)
+            count = await _send_element_snapshot()
+            if count > 0 and count == last_count:
+                return
+            last_count = count
 
     async def _send_one_frame() -> bool:
         nonlocal warned_capture
@@ -254,13 +270,17 @@ async def run_session(
                     break
                 p = env["payload"]
                 ack = await asyncio.to_thread(executor.execute, p["verb"], p["args"], simulate=bool(p["simulate"]))
+                print(
+                    f"action_exec={p['verb']} args={p['args']} ok={ack.get('ok')} detail={ack.get('detail', '')}"
+                )
                 await send_op("action.ack", {"action_id": p["action_id"], **ack})
-                # Give newly launched apps / close confirmation popups a moment to render before UIA snapshot.
+                # Poll until newly launched apps render UIA controls instead of fixed blind sleeps.
                 if ack.get("ok") and p["verb"] == "launch":
-                    await asyncio.sleep(1.2)
+                    await _wait_for_window_ready()
                 elif ack.get("ok") and p["verb"] == "close_app":
-                    await asyncio.sleep(0.6)
-                if ack.get("ok") and p["verb"] in {"tap", "fill", "select", "pointer_tap", "launch", "close_app", "chord"}:
+                    await asyncio.sleep(0.5)
+                    await _send_element_snapshot()
+                elif ack.get("ok") and p["verb"] in {"tap", "fill", "select", "pointer_tap", "chord"}:
                     await _send_element_snapshot()
             elif op == "approval.ask":
                 p = env["payload"]
@@ -278,6 +298,8 @@ async def run_session(
                 print(f"job_status={payload}")
                 status = str(payload.get("status", ""))
                 summary = str(payload.get("summary", ""))
+                if status == "needs_input":
+                    return 0
                 if status != "completed":
                     return 1
                 # Return distinct exit code 3 when demo planner only previewed without executing anything.
@@ -292,7 +314,7 @@ async def run_session(
         if bg_tasks:
             await asyncio.gather(*bg_tasks, return_exceptions=True)
         executor.release_all()
-        if uia_bridge is not None:
+        if owns_uia_bridge and uia_bridge is not None:
             uia_bridge.close()
         await peer.close()
     return 0

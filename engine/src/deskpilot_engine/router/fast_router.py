@@ -147,6 +147,8 @@ def route_instant(
     s = _TRAILING_PUNCT.sub("", s).strip()
     # Normalize hyphenated command verbs from STT (e.g. "close-paint" -> "close paint").
     s = re.sub(r"^(open|close|quit|exit|start|launch|scroll|zoom|press)-", r"\1 ", s, flags=re.I)
+    # Strip trailing filler words on single-key commands (e.g. "backspace on" -> "backspace").
+    s = re.sub(r"^(backspace|enter|escape|esc|delete)\s+(?:on|now|once|please)$", r"\1", s, flags=re.I)
     if not s:
         return None
 
@@ -210,10 +212,26 @@ def route_instant(
     # Global safe editing / view shortcuts.
     global_map: dict[str, list[str]] = {
         "undo": [mod, "z"],
+        "redo": [mod, "y"],
+        "copy": [mod, "c"],
+        "paste": [mod, "v"],
+        "cut": [mod, "x"],
+        "select all": [mod, "a"],
+        "backspace": ["backspace"],
+        "press backspace": ["backspace"],
+        "enter": ["enter"],
+        "press enter": ["enter"],
+        "hit enter": ["enter"],
+        "escape": ["esc"],
+        "press escape": ["esc"],
+        "esc": ["esc"],
+        "delete": ["delete"],
+        "press delete": ["delete"],
         "zoom in": [mod, "="],
         "zoom out": [mod, "-"],
         "next tab": ["ctrl", "tab"],
         "previous tab": ["ctrl", "shift", "tab"],
+        "open new tab": [mod, "t"],
     }
     if low in global_map:
         keys = global_map[low]
@@ -245,7 +263,7 @@ def route_instant(
         if _MULTI_CLAUSE.search(raw_target) or len(raw_target) > 120:
             return None
         target = raw_target if _DOMAIN_RE.match(raw_target) else _clean_app_phrase(raw_target)
-        if not target or target.lower() in {"it", "this", "that", "there", "here", "one", "them", "action"}:
+        if not target or target.lower() in {"it", "this", "that", "there", "here", "one", "them", "action", "tab"}:
             return None
         if _DOMAIN_RE.match(target):
             target = f"https://{target}"

@@ -13,7 +13,7 @@ from . import __version__
 from .config import EngineSettings, ExecutionMode, Platform
 from .dsl import parse_action_line
 from .policy import EgressDeniedError, OrgPolicy, enforce_egress_policy, evaluate_action
-from .providers import HttpStreamingProvider, ModelProvider, ScriptedDemoProvider
+from .providers import FailoverProvider, HttpStreamingProvider, ModelProvider, ScriptedDemoProvider
 from .router import route_instant
 from .session import SessionCoordinator
 from .session.consent import ConsentLedger
@@ -21,15 +21,28 @@ from .telemetry import AuditLogger
 from .transport import generate_owner_token, start_ws_server
 
 
-def _build_provider(spec: str) -> ModelProvider:
+def _build_single_provider(spec: str) -> ModelProvider:
     if spec.strip().lower().startswith("demo:"):
         return ScriptedDemoProvider(name=spec.strip())
     return HttpStreamingProvider(spec=spec.strip())
 
 
+def _build_provider(spec: str) -> ModelProvider:
+    parts = [p.strip() for p in spec.split(",") if p.strip()]
+    if len(parts) <= 1:
+        return _build_single_provider(parts[0] if parts else spec)
+    return FailoverProvider([_build_single_provider(p) for p in parts])
+
+
 async def _serve(host: str, port: int, provider_spec: str, local_only: bool) -> int:
-    decision = enforce_egress_policy(planner_spec=provider_spec, local_only=local_only)
-    for note in decision.isolation_notes:
+    specs = [p.strip() for p in provider_spec.split(",") if p.strip()]
+    hosted_all: list[str] = []
+    isolation_notes: list[str] = []
+    for sp in specs:
+        dec = enforce_egress_policy(planner_spec=sp, local_only=local_only)
+        hosted_all.extend(h for h in dec.hosted_services if h not in hosted_all)
+        isolation_notes.extend(dec.isolation_notes)
+    for note in isolation_notes:
         print(f"egress-note: {note}", file=sys.stderr, flush=True)
     generated = False
     token = os.environ.get("DESKPILOT_OWNER_TOKEN")
@@ -53,7 +66,7 @@ async def _serve(host: str, port: int, provider_spec: str, local_only: bool) -> 
         print(f"generated DESKPILOT_OWNER_TOKEN={token}", file=sys.stderr, flush=True)
     print(
         f"deskpilot-engine listening on ws://{host}:{bound_port}/ws/session "
-        f"(provider={provider_spec}, hosted={list(decision.hosted_services)})",
+        f"(provider={provider_spec}, hosted={hosted_all})",
         flush=True,
     )
     async with server:

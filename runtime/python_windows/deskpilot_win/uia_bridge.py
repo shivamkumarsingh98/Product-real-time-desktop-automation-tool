@@ -127,7 +127,7 @@ function Snapshot-Tree($hwndInt, $originX, $originY, $maxItems, $maxDepth) {
 
     $nextId = 1
     $visited = 0
-    $noiseNames = @("dropshadowtop","dropshadowbottom","dropshadowleft","dropshadowright","non client input sink window","appwindow custom title bar","msodocktop","msodockbottom","msodockleft","msodockright")
+    $noiseNames = @("dropshadowtop","dropshadowbottom","dropshadowleft","dropshadowright","non client input sink window","appwindow custom title bar","msodocktop","msodockbottom","msodockleft","msodockright","business bar")
     while ($queue.Count -gt 0 -and $elements.Count -lt $maxItems -and $visited -lt 3000) {
         $node = $queue.Dequeue()
         $el = $node.el

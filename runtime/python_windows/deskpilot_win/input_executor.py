@@ -94,6 +94,7 @@ _CLOSE_EXE_HINTS: dict[str, tuple[str, ...]] = {
     "powerpoint": ("powerpnt.exe",),
     "chrome": ("chrome.exe",),
     "google chrome": ("chrome.exe",),
+    "browser": ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"),
     "edge": ("msedge.exe",),
     "microsoft edge": ("msedge.exe",),
     "whatsapp": ("whatsapp.exe", "whatsapp.root.exe"),

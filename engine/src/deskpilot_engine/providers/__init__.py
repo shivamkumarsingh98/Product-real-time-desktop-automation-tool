@@ -9,6 +9,7 @@ from .contracts import (
     StreamChunk,
     parse_sse_text_delta,
 )
+from .failover import FAILOVER_STATUSES, FailoverProvider
 from .http_adapters import (
     DEFAULT_BASE_URLS,
     HttpStreamingProvider,
@@ -23,6 +24,8 @@ from .http_adapters import (
 
 __all__ = [
     "DEFAULT_BASE_URLS",
+    "FAILOVER_STATUSES",
+    "FailoverProvider",
     "HttpStreamingProvider",
     "ModelProvider",
     "PlannerRequest",

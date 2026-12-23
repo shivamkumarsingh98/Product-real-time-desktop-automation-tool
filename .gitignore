@@ -12,3 +12,5 @@ runtime/target/
 pyvenv.cfg
 evals/results/mic_test.wav
 *.local.wav
+build/
+dist/

@@ -25,6 +25,7 @@ from ..planner import PlannerLoop
 from ..policy import Decision, EgressDeniedError, OrgPolicy, PolicyResult, enforce_egress_policy, evaluate_action
 from ..providers import ModelProvider, ScriptedDemoProvider
 from ..router import RouterState, route_instant
+from ..router.fuzzy_resolver import normalize_command
 from ..telemetry import AuditLogger
 from ..transport import (
     Envelope,
@@ -39,6 +40,7 @@ from ..transport import (
 from ..verifier import FastVerifier, OfflineHeuristicVerifier
 from ..workflows import SavedWorkflow, parse_workflow_trigger, resolve_workflow_step
 from .consent import ConsentLedger
+from .conversation_state import ConversationState
 
 
 class SessionCoordinator:
@@ -98,6 +100,7 @@ class SessionCoordinator:
         latest_elements: list[dict[str, Any]] = []
         frame_size = (1920, 1080)
         history_entries: list[str] = []
+        conv_state = ConversationState()
         pending_acks: dict[str, asyncio.Future[dict[str, Any]]] = {}
         pending_approvals: dict[str, asyncio.Future[bool]] = {}
         stop_event = asyncio.Event()
@@ -157,6 +160,7 @@ class SessionCoordinator:
                 pending_approvals.pop(approval_id, None)
 
         async def send_reply(message: str) -> None:
+            conv_state.record_assistant(message)
             await send_op("overlay.status", {"text": message[:300]})
 
         async def run_prompt(
@@ -220,9 +224,11 @@ class SessionCoordinator:
                         )
                         return
 
-            # 1. Zero-LLM fast router path (uses real live cursor coords when provided — H6).
+            # 1. Zero-LLM fast router path with fuzzy/phonetic STT normalization (H6).
+            fuzzy = normalize_command(text)
+            routed_text = fuzzy.text if fuzzy is not None and fuzzy.score >= 0.78 else text
             instant = route_instant(
-                text,
+                routed_text,
                 platform=platform,
                 pointer_xy=pointer_xy if pointer_xy is not None else (960, 540),
                 active_app=target_app,
@@ -284,13 +290,18 @@ class SessionCoordinator:
                 stop_event=stop_event,
                 reply_fn=send_reply,
             )
+            conv_state.record_user(text)
+            combined_history = "\n".join(filter(None, [conv_state.render_notes(), "\n".join(history_entries[-6:])]))
+            app_hint = self._app_profiles.fenced_hint_for(target_app)
+            if target_app:
+                app_hint = f"active_target_app: {target_app}\n{app_hint}".strip()
             report = await planner.run(
                 text,
                 elements=latest_elements,
                 frame_jpeg=latest_frame,
                 frame_size=frame_size,
-                history_notes="\n".join(history_entries[-6:]),
-                app_notes=self._app_profiles.fenced_hint_for(target_app),
+                history_notes=combined_history,
+                app_notes=app_hint,
                 observe_fn=lambda: (latest_frame, latest_elements, frame_size),
             )
             history_entries.append(f"task '{text[:80]}': {report.status} ({report.summary[:80]})")

@@ -404,17 +404,24 @@ class HttpStreamingProvider:
                                 retry_s = min(MAX_RETRY_WAIT_S, max(0.0, float(retry_hdr)))
                             except ValueError:
                                 retry_s = None
-                        if exc.code in TRANSIENT_STATUSES and attempt < self.max_retries:
+                        raw_err = ""
+                        try:
+                            raw_err = exc.read(500).decode("utf-8", errors="replace").strip()
+                        except Exception:
+                            raw_err = ""
+                        low_err = raw_err.lower()
+                        is_daily_quota = exc.code == 429 and ("per day" in low_err or "(rpd)" in low_err)
+                        if exc.code in TRANSIENT_STATUSES and not is_daily_quota and attempt < self.max_retries:
                             time.sleep(retry_s if retry_s is not None else 0.5)
                             continue
-                        detail = f"HTTP {exc.code} from {vendor}"
-                        if exc.code in {400, 429}:
-                            try:
-                                raw_err = exc.read(400).decode("utf-8", errors="replace").strip()
-                                if raw_err:
-                                    detail = f"{detail}: {raw_err[:180]}"
-                            except Exception:
-                                pass
+                        if exc.code == 401:
+                            detail = f"HTTP 401 from {vendor}: invalid API key (check env var)"
+                        elif is_daily_quota:
+                            detail = f"HTTP 429 from {vendor}: daily quota reached (RPD) — switch provider or wait for reset"
+                        else:
+                            detail = f"HTTP {exc.code} from {vendor}"
+                            if exc.code in {400, 429} and raw_err:
+                                detail = f"{detail}: {raw_err[:180]}"
                         err = ProviderCallError(
                             detail,
                             status=exc.code,

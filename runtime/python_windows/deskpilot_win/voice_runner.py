@@ -6,15 +6,20 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
+import threading
 import time
 import wave
+import webbrowser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "engine" / "src"))
 
+from deskpilot_engine.config import Platform
+from deskpilot_engine.router import route_instant
 from deskpilot_engine.speech import (
     FasterWhisperLocalSTT,
     LocalSttError,
@@ -26,23 +31,105 @@ from deskpilot_engine.speech import (
 
 from .mic_winmm import encode_wav_pcm16, mic_device_count, record_pcm16
 from .runner import run_session
+from .tools import (
+    OfficeComError,
+    YouTubeResolveError,
+    apply_window_state,
+    excel_select_cell,
+    excel_write_cell,
+    resolve_youtube_url,
+)
+from .uia_bridge import UiaBridge
 from .win32_types import is_windows
 
+_WIN_STATE_RE = re.compile(
+    r"^(?:(?:open|make|go|set)\s+)?(?:(?:it|this|window|app|screen)\s+)?"
+    r"(minimize|minimise|maximize|maximise|big\s+screen|full\s*screen|fullscreen|restore|unmaximize|normal\s+screen)\b",
+    re.I,
+)
+_YT_PLAY_RE = re.compile(r"^(?:play|search)\s+(.+?)\s+on\s+youtube$", re.I)
+_EXCEL_GO_ROW_RE = re.compile(r"^go\s+to\s+row\s+(\d{1,6})$", re.I)
+_EXCEL_GO_CELL_RE = re.compile(r"^go\s+to\s+(?:cell\s+)?([a-z]{1,3}\d{1,6})$", re.I)
+_EXCEL_WRITE_CELL_RE = re.compile(r"^(?:type|write|put)\s+(.+?)\s+in(?:to)?\s+(?:cell\s+)?([a-z]{1,3}\d{1,6})$", re.I)
 
-def speak_offline_windows(text: str) -> None:
-    """Optional free offline spoken feedback using built-in Windows SAPI/System.Speech."""
+
+def is_low_confidence_stt(avg_logprob: float, no_speech_prob: float) -> bool:
+    """Reject noisy low-confidence Whisper decodes before dispatching unintended actions."""
+    return no_speech_prob >= 0.75 or avg_logprob < -1.2
+
+
+def _try_direct_windows_tool(text: str) -> tuple[bool, str]:
+    """Handle deterministic local tools directly (ShowWindow, optional Excel COM, optional yt-dlp YouTube)."""
+    clean = text.strip().strip(".!?")
+    m_win = _WIN_STATE_RE.match(clean)
+    if m_win is not None and is_windows():
+        raw_act = m_win.group(1).lower()
+        if raw_act in {"minimize", "minimise"}:
+            act = "minimize"
+        elif raw_act in {"restore", "unmaximize", "normal screen"}:
+            act = "restore"
+        else:
+            act = "maximize"
+        res = apply_window_state(act)
+        if res.ok:
+            return True, f"window:{res.action}"
+
+    if is_windows():
+        m_row = _EXCEL_GO_ROW_RE.match(clean)
+        if m_row is not None:
+            try:
+                ref = excel_select_cell(f"A{m_row.group(1)}")
+                return True, f"excel_select:{ref}"
+            except (OfficeComError, ValueError):
+                pass
+        m_cell = _EXCEL_GO_CELL_RE.match(clean)
+        if m_cell is not None:
+            try:
+                ref = excel_select_cell(m_cell.group(1))
+                return True, f"excel_select:{ref}"
+            except (OfficeComError, ValueError):
+                pass
+        m_write = _EXCEL_WRITE_CELL_RE.match(clean)
+        if m_write is not None:
+            try:
+                ref = excel_write_cell(m_write.group(2), m_write.group(1).strip())
+                return True, f"excel_write:{ref}"
+            except (OfficeComError, ValueError):
+                pass
+
+    m_yt = _YT_PLAY_RE.match(clean)
+    if m_yt is not None:
+        query = m_yt.group(1).strip()
+        try:
+            url = resolve_youtube_url(query)
+            webbrowser.open(url)
+            return True, f"youtube:{query}"
+        except YouTubeResolveError:
+            return False, ""
+    return False, ""
+
+
+def speak_offline_windows(text: str, *, blocking: bool = False) -> None:
+    """Optional free offline spoken feedback using built-in Windows SAPI (non-blocking by default)."""
     if not is_windows() or not text.strip():
         return
-    safe = text.replace("'", "''")[:200]
+    safe = text.replace("'", "''").replace("\n", " ")[:200]
     ps_cmd = (
         "Add-Type -AssemblyName System.Speech; "
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
         f"$s.Speak('{safe}')"
     )
-    try:
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], check=False, timeout=10)
-    except Exception:
-        pass
+
+    def _run_tts() -> None:
+        try:
+            subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], check=False, timeout=10)
+        except Exception:
+            pass
+
+    if blocking:
+        _run_tts()
+    else:
+        threading.Thread(target=_run_tts, daemon=True).start()
 
 
 def _transcribe(wav_bytes: bytes, *, backend: str, whisper_url: str, model_size: str, language: str) -> str:
@@ -54,13 +141,27 @@ def _transcribe(wav_bytes: bytes, *, backend: str, whisper_url: str, model_size:
 
 
 def dedupe_repeated_phrase(text: str) -> str:
-    """Collapse Whisper base repetition loops like 'close notepad, close notepad' -> 'close notepad'."""
+    """Collapse Whisper repetition loops like 'close notepad, close notepad' -> 'close notepad'."""
     parts = [p.strip() for p in text.split(",") if p.strip()]
     if len(parts) >= 2:
         first_norm = parts[0].strip(" .!?").lower()
         if all(p.strip(" .!?").lower() == first_norm for p in parts[1:]):
             return parts[0]
     return text
+
+
+def is_hallucinated_transcript(text: str, *, max_words: int = 15) -> bool:
+    """Reject impossible/looping Whisper outputs (e.g. 100-token 'open, close, open, close')."""
+    words = [w.strip(".,!?;:\"'").lower() for w in text.split() if w.strip(".,!?;:\"'")]
+    if len(words) > max_words:
+        return True
+    if len(words) >= 6:
+        counts: dict[str, int] = {}
+        for w in words:
+            counts[w] = counts.get(w, 0) + 1
+            if counts[w] >= 5:
+                return True
+    return False
 
 
 def log_voice_event(*, heard: str, rms: float, rc: int, agent_reply: str = "") -> None:
@@ -119,17 +220,18 @@ def main(argv: list[str] | None = None) -> int:
         print("DESKPILOT_OWNER_TOKEN env var is required to dispatch voice commands", file=sys.stderr)
         return 2
 
-    # Keep local STT model instance warm across loop turns for fast responses.
+    # Keep local STT model AND UIA COM bridge warm across turns (eliminates 2-5s cold PowerShell startup!).
     cached_stt: LoopbackWhisperClient | FasterWhisperLocalSTT = (
         LoopbackWhisperClient(endpoint_url=args.whisper_url, language=args.language)
         if args.backend == "whisper-server"
         else FasterWhisperLocalSTT(model_size=args.model, language=args.language or None)
     )
-
+    warm_uia: UiaBridge | None = UiaBridge() if is_windows() else None
     last_agent_question = ""
     last_question_ts = 0.0
 
-    while True:
+    try:
+      while True:
         if args.wav:
             wav_path = Path(args.wav)
             if not wav_path.exists():
@@ -153,17 +255,35 @@ def main(argv: list[str] | None = None) -> int:
             print(f"captured speech (rms={rms:.4f}) — transcribing...")
             wav_bytes = encode_wav_pcm16(pcm)
 
+        t_stt0 = time.monotonic()
+        avg_lp, no_speech_p = 0.0, 0.0
         try:
-            text = cached_stt.transcribe_wav(wav_bytes)
+            if isinstance(cached_stt, FasterWhisperLocalSTT):
+                text, avg_lp, no_speech_p = cached_stt.transcribe_wav_detailed(wav_bytes)
+            else:
+                text = cached_stt.transcribe_wav(wav_bytes)
         except LocalSttError as exc:
             print(f"local_stt_error={exc}", file=sys.stderr)
             return 1
+        stt_ms = round((time.monotonic() - t_stt0) * 1000.0)
 
         text = dedupe_repeated_phrase(text)
-        print(f"heard={text!r}")
-        # Ignore empty or punctuation-only Whisper output (e.g. '.', '...') so we never waste LLM calls.
+        print(f"heard={text!r} (lp={avg_lp:.2f} ns={no_speech_p:.2f})")
+        # Ignore empty, punctuation-only, low-confidence, or hallucinated Whisper output.
         cleaned_alpha = "".join(ch for ch in text if ch.isalnum())
         if len(cleaned_alpha) < 2:
+            if not args.loop and not args.hands_free:
+                return 0
+            continue
+        if isinstance(cached_stt, FasterWhisperLocalSTT) and is_low_confidence_stt(avg_lp, no_speech_p):
+            print("ignored_low_confidence=true")
+            log_voice_event(heard=text[:120], rms=rms, rc=2, agent_reply="low_confidence_filtered")
+            if not args.loop and not args.hands_free:
+                return 0
+            continue
+        if is_hallucinated_transcript(text):
+            print("ignored_hallucination=true (repeated or too many words for clip)")
+            log_voice_event(heard=text[:120], rms=rms, rc=2, agent_reply="hallucination_filtered")
             if not args.loop and not args.hands_free:
                 return 0
             continue
@@ -173,11 +293,16 @@ def main(argv: list[str] | None = None) -> int:
                 speak_offline_windows("Stopped.")
             return 0
 
-        prompt_to_send = text
-        # Carry over a recent unanswered question so follow-ups like "Yes" or a song name keep context.
-        if last_agent_question and (time.monotonic() - last_question_ts) <= 30.0:
-            prompt_to_send = f"{text} (in reply to: {last_agent_question})"
-            last_agent_question = ""
+        # Deterministic local tools: ShowWindow (minimize/maximize/restore) & yt-dlp YouTube play.
+        handled, detail = _try_direct_windows_tool(text)
+        if handled:
+            print(f"direct_tool={detail} stt_ms={stt_ms}")
+            log_voice_event(heard=text, rms=rms, rc=0, agent_reply=detail)
+            if args.speak:
+                speak_offline_windows("Done.")
+            if (not args.loop and not args.hands_free) or args.wav:
+                return 0
+            continue
 
         spoke_reply = False
         last_reply = ""
@@ -190,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
                 speak_offline_windows(msg)
                 time.sleep(0.35)
 
+        t_sess0 = time.monotonic()
         rc = asyncio.run(
             run_session(
                 host=args.host,
@@ -198,16 +324,16 @@ def main(argv: list[str] | None = None) -> int:
                 mode=args.mode,
                 scope="display",
                 target_app=None,
-                prompt=prompt_to_send,
+                prompt=text,
                 auto_deny=not args.interactive_approve,
                 auto_approve_close=args.approve_close,
                 accept_consent=args.yes,
                 on_agent_reply=_on_reply,
+                shared_uia_bridge=warm_uia,
             )
         )
-        if last_reply.strip().endswith("?"):
-            last_agent_question = last_reply.strip()[:160]
-            last_question_ts = time.monotonic()
+        sess_ms = round((time.monotonic() - t_sess0) * 1000.0)
+        print(f"timing stt_ms={stt_ms} session_ms={sess_ms} total_ms={stt_ms + sess_ms}")
         log_voice_event(heard=text, rms=rms, rc=rc, agent_reply=last_reply)
         if args.speak and not spoke_reply:
             if rc == 0:
@@ -216,9 +342,12 @@ def main(argv: list[str] | None = None) -> int:
                 speak_offline_windows("Not supported without an AI model yet.")
             else:
                 speak_offline_windows("Could not complete that command.")
-            time.sleep(0.35)
+            time.sleep(0.2)
         if (not args.loop and not args.hands_free) or args.wav:
             return rc
+    finally:
+        if warm_uia is not None:
+            warm_uia.close()
 
 
 if __name__ == "__main__":

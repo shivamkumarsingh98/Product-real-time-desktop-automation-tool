@@ -1,0 +1,24 @@
+# DeskPilot One-Line Windows Installer (PowerShell)
+# Usage: irm https://github.com/<OWNER>/<REPO>/releases/latest/download/install.ps1 | iex
+
+$ErrorActionPreference = "Stop"
+
+$Repo = if ($env:DESKPILOT_REPO) { $env:DESKPILOT_REPO } else { "<OWNER>/<REPO>" }
+$InstallerUrl = "https://github.com/$Repo/releases/latest/download/DeskPilot-Setup.exe"
+$TmpInstaller = Join-Path $env:TEMP "DeskPilot-Setup.exe"
+
+Write-Host "=== DeskPilot Installer ===" -ForegroundColor Cyan
+
+if ($Repo -eq "<OWNER>/<REPO>") {
+    Write-Host "ERROR: Set DESKPILOT_REPO (e.g. 'username/deskpilot') or update `$Repo in install.ps1 before hosting." -ForegroundColor Red
+    exit 1
+}
+
+Write-Host "Downloading DeskPilot-Setup.exe from $InstallerUrl ..."
+Invoke-WebRequest -Uri $InstallerUrl -OutFile $TmpInstaller -UseBasicParsing
+
+Write-Host "Installing DeskPilot silently..."
+Start-Process -FilePath $TmpInstaller -ArgumentList "/SILENT", "/NORESTART" -Wait
+
+Remove-Item $TmpInstaller -Force -ErrorAction SilentlyContinue
+Write-Host "Done! Open a new terminal and run: deskpilot setup" -ForegroundColor Green
