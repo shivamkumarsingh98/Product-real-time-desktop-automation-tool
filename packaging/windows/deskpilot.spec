@@ -2,6 +2,7 @@
 # Run: pyinstaller packaging/windows/deskpilot.spec
 
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files
 
 ROOT = Path.cwd()
 
@@ -9,7 +10,10 @@ a = Analysis(
     [str(ROOT / "packaging" / "windows" / "entry.py")],
     pathex=[str(ROOT / "engine" / "src"), str(ROOT / "runtime" / "python_windows")],
     binaries=[],
-    datas=[(str(ROOT / "contracts"), "contracts")],
+    datas=[
+        (str(ROOT / "contracts"), "contracts"),
+        *collect_data_files("faster_whisper"),
+    ],
     hiddenimports=[
         "deskpilot_engine",
         "deskpilot_engine.cli",
