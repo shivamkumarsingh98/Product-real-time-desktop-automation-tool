@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "src"))
 
 from deskpilot_engine.config import Platform
 from deskpilot_engine.router import route_instant
+from deskpilot_engine.router.actionable_gate import is_actionable_command
 from deskpilot_engine.speech import (
     FasterWhisperLocalSTT,
     LocalSttError,
@@ -29,6 +30,7 @@ from deskpilot_engine.speech import (
     pcm16_rms,
 )
 
+from .app_logging import get_app_logger
 from .mic_winmm import encode_wav_pcm16, mic_device_count, record_pcm16
 from .runner import run_session
 from .tools import (
@@ -109,11 +111,20 @@ def _try_direct_windows_tool(text: str) -> tuple[bool, str]:
     return False, ""
 
 
+def cap_tts_words(text: str, max_words: int = 20) -> str:
+    """Cap spoken TTS feedback to ~20 words so long LLM replies never freeze the mic."""
+    words = text.strip().split()
+    if len(words) <= max_words:
+        return " ".join(words)
+    return " ".join(words[:max_words]) + "..."
+
+
 def speak_offline_windows(text: str, *, blocking: bool = False) -> None:
-    """Optional free offline spoken feedback using built-in Windows SAPI (non-blocking by default)."""
+    """Optional free offline spoken feedback using built-in Windows SAPI (capped length)."""
     if not is_windows() or not text.strip():
         return
-    safe = text.replace("'", "''").replace("\n", " ")[:200]
+    short = cap_tts_words(text, max_words=20)
+    safe = short.replace("'", "''").replace("\n", " ")[:180]
     ps_cmd = (
         "Add-Type -AssemblyName System.Speech; "
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
@@ -187,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--test-mic", action="store_true", help="Record 3s from Windows mic and verify audio level")
     parser.add_argument("--wav", default=None, help="Transcribe and run a local WAV file offline")
     parser.add_argument("--seconds", type=float, default=4.0, help="Recording length per voice command (default: 4s)")
-    parser.add_argument("--vad-threshold", type=float, default=0.003, help="Mic RMS speech threshold (default: 0.003)")
+    parser.add_argument("--vad-threshold", type=float, default=0.010, help="Mic RMS speech threshold (default: 0.010)")
     parser.add_argument("--backend", choices=["faster-whisper", "whisper-server"], default="whisper-server")
     parser.add_argument("--whisper-url", default="http://127.0.0.1:8178/v1/audio/transcriptions")
     parser.add_argument("--model", default="base", help="faster-whisper model size (tiny/base/small)")
@@ -287,6 +298,13 @@ def main(argv: list[str] | None = None) -> int:
             if not args.loop and not args.hands_free:
                 return 0
             continue
+        if not is_actionable_command(text):
+            print("ignored_non_command=true")
+            log_voice_event(heard=text[:120], rms=rms, rc=2, agent_reply="non_command_filtered")
+            if not args.loop and not args.hands_free:
+                return 0
+            continue
+        get_app_logger().info("heard=%r rms=%.4f lp=%.2f ns=%.2f", text, rms, avg_lp, no_speech_p)
         if is_stop_command(text):
             print("voice_stop=detected")
             if args.speak:
@@ -312,7 +330,8 @@ def main(argv: list[str] | None = None) -> int:
             spoke_reply = True
             last_reply = msg
             if args.speak:
-                speak_offline_windows(msg)
+                # Block mic capture until TTS finishes so DeskPilot never hears its own speaker.
+                speak_offline_windows(msg, blocking=True)
                 time.sleep(0.35)
 
         t_sess0 = time.monotonic()
@@ -337,12 +356,12 @@ def main(argv: list[str] | None = None) -> int:
         log_voice_event(heard=text, rms=rms, rc=rc, agent_reply=last_reply)
         if args.speak and not spoke_reply:
             if rc == 0:
-                speak_offline_windows("Done.")
+                speak_offline_windows("Done.", blocking=True)
             elif rc == 3:
-                speak_offline_windows("Not supported without an AI model yet.")
+                speak_offline_windows("Not supported without an AI model yet.", blocking=True)
             else:
-                speak_offline_windows("Could not complete that command.")
-            time.sleep(0.2)
+                speak_offline_windows("Could not complete that command.", blocking=True)
+            time.sleep(0.35)
         if (not args.loop and not args.hands_free) or args.wav:
             return rc
     finally:

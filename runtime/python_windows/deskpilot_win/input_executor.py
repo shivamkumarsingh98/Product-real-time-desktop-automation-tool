@@ -77,6 +77,15 @@ WINDOWS_APP_ALIASES: dict[str, str] = {
     "gmail": "https://mail.google.com",
     "github": "https://github.com",
     "chatgpt": "https://chatgpt.com",
+    "instagram": "https://www.instagram.com",
+    "facebook": "https://www.facebook.com",
+    "linkedin": "https://www.linkedin.com",
+    "twitter": "https://x.com",
+    "netflix": "https://www.netflix.com",
+    "spotify": "https://open.spotify.com",
+    "amazon": "https://www.amazon.in",
+    "flipkart": "https://www.flipkart.com",
+    "maps": "https://maps.google.com",
     "browser": "chrome.exe",
 }
 

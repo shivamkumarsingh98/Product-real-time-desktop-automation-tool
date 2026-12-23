@@ -119,3 +119,22 @@ def build_redacted_last_failure_report(events_path: Path) -> dict[str, Any] | No
                 "reply_redacted": redact_text(str(item.get("reply", "")))[:160],
             }
     return None
+
+
+def build_github_issue_url(
+    report: dict[str, Any],
+    *,
+    repo: str = "shivamkumarsingh98/Product-real-time-desktop-automation-tool",
+) -> str:
+    """Build a prefilled redacted GitHub Issue URL (no server required; user reviews & submits)."""
+    from urllib.parse import quote
+
+    title = quote(f"DeskPilot Alpha Failure Report (rc={report.get('rc', 1)})")
+    safe_body_dict = {
+        "os": platform.platform(),
+        "rc": report.get("rc"),
+        "rms": report.get("rms"),
+        "note": "Transcripts and window titles omitted by default for privacy.",
+    }
+    body_text = "### DeskPilot Redacted Failure Report\n```json\n" + json.dumps(safe_body_dict, indent=2) + "\n```\n"
+    return f"https://github.com/{repo}/issues/new?title={title}&body={quote(body_text)}"

@@ -7,6 +7,9 @@ from deskpilot_win.deskpilot_cli import main
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
+    except KeyboardInterrupt:
+        print("\nDeskPilot stopped.")
+        raise SystemExit(0)
     except SystemExit:
         raise
     except Exception:

@@ -2,7 +2,7 @@
 ; Compile with Inno Setup Compiler (ISCC): iscc packaging\windows\installer.iss
 
 #define MyAppName "DeskPilot"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.2.0"
 #define MyAppPublisher "DeskPilot"
 #define MyAppExeName "deskpilot.exe"
 
@@ -24,7 +24,8 @@ ChangesEnvironment=yes
 Source: "..\..\dist\DeskPilot\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\DeskPilot"; Filename: "{app}\{#MyAppExeName}"; Parameters: "run"
+Name: "{group}\DeskPilot"; Filename: "{app}\{#MyAppExeName}"; Parameters: "ui"
+Name: "{group}\DeskPilot (Console)"; Filename: "{app}\{#MyAppExeName}"; Parameters: "run"
 Name: "{group}\DeskPilot Setup"; Filename: "{app}\{#MyAppExeName}"; Parameters: "setup"
 Name: "{group}\DeskPilot Doctor"; Filename: "{app}\{#MyAppExeName}"; Parameters: "doctor"
 

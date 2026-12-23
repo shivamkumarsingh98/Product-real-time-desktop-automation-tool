@@ -17,6 +17,16 @@ if ($Repo -eq "<OWNER>/<REPO>") {
 Write-Host "Downloading DeskPilot-Setup.exe from $InstallerUrl ..."
 Invoke-WebRequest -Uri $InstallerUrl -OutFile $TmpInstaller -UseBasicParsing
 
+if ($env:DESKPILOT_SHA256) {
+    $Actual = (Get-FileHash -Path $TmpInstaller -Algorithm SHA256).Hash
+    if ($Actual.ToUpper() -ne $env:DESKPILOT_SHA256.Trim().ToUpper()) {
+        Remove-Item $TmpInstaller -Force -ErrorAction SilentlyContinue
+        Write-Host "ERROR: SHA256 mismatch! Expected $($env:DESKPILOT_SHA256), got $Actual" -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "SHA256 verified OK." -ForegroundColor Green
+}
+
 Write-Host "Installing DeskPilot silently..."
 Start-Process -FilePath $TmpInstaller -ArgumentList "/SILENT", "/NORESTART" -Wait
 

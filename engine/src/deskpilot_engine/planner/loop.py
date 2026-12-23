@@ -78,6 +78,7 @@ class PlannerLoop:
         turn_feedback_log: list[str] = []
         last_turn_signature: tuple[str, ...] | None = None
         repeat_count = 0
+        last_tapped_element: int | None = None
 
         for turn in range(1, self._settings.max_turns + 1):
             if self._stop_event.is_set():
@@ -221,6 +222,18 @@ class PlannerLoop:
                             report.denied += 1
                             turn_feedback_log.append(f"turn {turn}: DENIED {item.raw}")
                             continue
+
+                    # Duplicate-tap guard: never blindly tap the exact same element twice in a row (e.g. double photo).
+                    if item.verb == "tap" and "element_id" in item.args:
+                        eid = int(item.args["element_id"])
+                        if last_tapped_element == eid and turn > 1:
+                            turn_refused += 1
+                            turn_commands.append(item.raw)
+                            turn_feedback_log.append(f"turn {turn}: SKIPPED duplicate tap @{eid}")
+                            continue
+                        last_tapped_element = eid
+                    else:
+                        last_tapped_element = None
 
                     action_id = f"act-{uuid.uuid4().hex[:8]}"
                     t_done = time.monotonic()

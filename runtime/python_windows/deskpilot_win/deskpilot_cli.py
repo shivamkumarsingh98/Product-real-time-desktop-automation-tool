@@ -15,8 +15,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "engine" / "src"))
 
+from .app_logging import LOG_FILE, get_app_logger
+from .floating_pill import launch_pill_app
 from .mic_winmm import mic_device_count, record_pcm16
 from .privacy_telemetry import (
+    build_github_issue_url,
     build_redacted_last_failure_report,
     is_telemetry_enabled,
     set_telemetry_enabled,
@@ -45,6 +48,14 @@ def cmd_doctor() -> int:
     key_present = bool(retrieve_api_key("groq") or retrieve_api_key("gemini") or os.environ.get("DESKPILOT_API_KEY"))
     print(f"api_key_configured={key_present}")
     return run_doctor()
+
+
+def compute_adaptive_vad_threshold(ambient_rms: float, speech_rms: float) -> float:
+    """Compute a safe per-device VAD threshold between ambient noise floor and user speech."""
+    if speech_rms <= ambient_rms:
+        return 0.008
+    raw = ambient_rms + (speech_rms - ambient_rms) * 0.30
+    return round(max(0.004, min(0.025, raw)), 4)
 
 
 def cmd_setup() -> int:
@@ -90,33 +101,49 @@ def cmd_setup() -> int:
     save_config(cfg)
 
     if is_windows() and mics > 0:
-        do_mic = input("Run 2s microphone test now? [Y/n]: ").strip().lower()
+        do_mic = input("Run mic calibration test now (2s quiet + 2s speech)? [Y/n]: ").strip().lower()
         if do_mic != "n":
-            print("Speak now for 2 seconds...")
-            pcm = record_pcm16(2.0)
-            print(f"Mic test captured {len(pcm)} bytes.")
+            from deskpilot_engine.speech import pcm16_rms
 
-    print("\nSetup complete! Run: deskpilot run")
+            print("Stay quiet for 2 seconds (measuring room noise)...")
+            amb_rms = pcm16_rms(record_pcm16(2.0))
+            print("Now say 'open notepad' clearly for 2 seconds...")
+            sp_rms = pcm16_rms(record_pcm16(2.0))
+            vad_t = compute_adaptive_vad_threshold(amb_rms, sp_rms)
+            cfg["vad_threshold"] = vad_t
+            save_config(cfg)
+            print(f"Calibrated mic threshold={vad_t} (ambient={amb_rms:.4f}, speech={sp_rms:.4f})")
+
+    print("\nSetup complete! Run: deskpilot ui  (or: deskpilot run)")
     return 0
 
 
-def cmd_report() -> int:
+def cmd_report(*, send: bool = False) -> int:
+    import webbrowser
+
     events_path = ROOT / "evals" / "results" / "voice_events.jsonl"
     report = build_redacted_last_failure_report(events_path)
     if report is None:
         print("No failed voice event found locally.")
         return 0
-    print("=== Redacted Last Failure Report (Preview — Nothing Sent) ===")
+    print("=== Redacted Last Failure Report (Preview) ===")
     print(json.dumps(report, indent=2, ensure_ascii=False))
+    if send:
+        url = build_github_issue_url(report)
+        print(f"Opening prefilled GitHub Issue in browser (review before submitting):\n{url}")
+        webbrowser.open(url)
     return 0
 
 
-def cmd_run(*, port: int = 9420, mode: str = "control") -> int:
+def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = False) -> int:
+    logger = get_app_logger()
     cfg = load_config()
     token = get_or_create_owner_token()
     provider = str(cfg.get("provider") or DEFAULT_PROVIDER)
     base_url = str(cfg.get("base_url") or DEFAULT_BASE_URL)
     whisper_model = str(cfg.get("whisper_model") or "base")
+    vad_threshold = str(cfg.get("vad_threshold") or "0.008")
+    logger.info("cmd_run provider=%s port=%s mode=%s vad=%s", provider, port, mode, vad_threshold)
 
     env = os.environ.copy()
     env["DESKPILOT_OWNER_TOKEN"] = token
@@ -138,14 +165,19 @@ def cmd_run(*, port: int = 9420, mode: str = "control") -> int:
         "--hands-free",
         "--seconds",
         "2.5",
+        "--vad-threshold",
+        vad_threshold,
         "--port",
         str(port),
         "--mode",
         mode,
         "--yes",
-        "--approve-close",
         "--speak",
     ]
+    if approve_close:
+        voice_argv.append("--approve-close")
+    else:
+        voice_argv.append("--interactive-approve")
     engine_argv = [
         "--serve",
         "--port",
@@ -193,15 +225,48 @@ def cmd_run(*, port: int = 9420, mode: str = "control") -> int:
                 engine_proc.kill()
 
 
+def cmd_ui(*, port: int = 9420, mode: str = "control") -> int:
+    """Launch the frameless floating DeskPilot pill UI (no terminal required)."""
+    active_proc: list[subprocess.Popen[bytes] | None] = [None]
+
+    def _start() -> None:
+        if active_proc[0] is not None and active_proc[0].poll() is None:
+            return
+        cmd = [sys.executable, "run", "--port", str(port), "--mode", mode] if getattr(sys, "frozen", False) else [
+            sys.executable,
+            "-m",
+            "deskpilot_win.deskpilot_cli",
+            "run",
+            "--port",
+            str(port),
+            "--mode",
+            mode,
+        ]
+        active_proc[0] = subprocess.Popen(cmd, stdout=open(LOG_FILE, "a", encoding="utf-8"), stderr=subprocess.STDOUT)
+
+    def _stop() -> None:
+        proc = active_proc[0]
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            active_proc[0] = None
+
+    return launch_pill_app(_start, _stop)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="deskpilot", description="DeskPilot single-command Windows assistant")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("setup", help="Run first-time interactive setup wizard")
     sub.add_parser("doctor", help="Check Windows, mic, config, and API key status")
-    sub.add_parser("report", help="Preview redacted last failure report")
+    p_rep = sub.add_parser("report", help="Preview redacted last failure report")
+    p_rep.add_argument("--send", action="store_true", help="Open prefilled redacted GitHub Issue in browser")
     p_run = sub.add_parser("run", help="Start engine + hands-free voice in one command")
     p_run.add_argument("--port", type=int, default=9420)
     p_run.add_argument("--mode", choices=["simulate", "silent", "control", "coach"], default="control")
+    p_run.add_argument("--approve-close", action="store_true", help="Auto-approve graceful WM_CLOSE")
+    p_ui = sub.add_parser("ui", help="Launch floating top-center DeskPilot pill overlay")
+    p_ui.add_argument("--port", type=int, default=9420)
+    p_ui.add_argument("--mode", choices=["simulate", "silent", "control", "coach"], default="control")
     args = parser.parse_args(argv)
 
     if args.command == "setup":
@@ -209,9 +274,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         return cmd_doctor()
     if args.command == "report":
-        return cmd_report()
+        return cmd_report(send=bool(args.send))
     if args.command == "run":
-        return cmd_run(port=args.port, mode=args.mode)
+        return cmd_run(port=args.port, mode=args.mode, approve_close=bool(args.approve_close))
+    if args.command == "ui":
+        return cmd_ui(port=args.port, mode=args.mode)
     return 1
 
 
