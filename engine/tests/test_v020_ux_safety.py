@@ -74,6 +74,19 @@ class TestV020UxAndSafety(unittest.TestCase):
         self.assertFalse(parse_yes_no_voice(""))
         self.assertFalse(parse_yes_no_voice("maybe later"))
 
+    def test_youtube_video_id_extractor_and_groq_multipart(self) -> None:
+        from deskpilot_win.groq_stt import build_groq_multipart
+        from deskpilot_win.tools.youtube_resolver import extract_first_video_id
+
+        html = 'var yt = {"videoId":"AETFvQonfV8","title":"Hanuman Chalisa"};'
+        self.assertEqual(extract_first_video_id(html), "AETFvQonfV8")
+        self.assertIsNone(extract_first_video_id("<html>no videos</html>"))
+
+        body, ct = build_groq_multipart(b"RIFFWAVE", model="whisper-large-v3-turbo", language="en")
+        self.assertIn("multipart/form-data; boundary=", ct)
+        self.assertIn(b"whisper-large-v3-turbo", body)
+        self.assertIn(b"RIFFWAVE", body)
+
 
 if __name__ == "__main__":
     unittest.main()

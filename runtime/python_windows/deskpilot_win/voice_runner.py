@@ -31,6 +31,7 @@ from deskpilot_engine.speech import (
 )
 
 from .app_logging import get_app_logger
+from .groq_stt import GroqWhisperSTT
 from .mic_winmm import encode_wav_pcm16, mic_device_count, record_pcm16
 from .runner import run_session
 from .tools import (
@@ -49,7 +50,7 @@ _WIN_STATE_RE = re.compile(
     r"(minimize|minimise|maximize|maximise|big\s+screen|full\s*screen|fullscreen|restore|unmaximize|normal\s+screen)\b",
     re.I,
 )
-_YT_PLAY_RE = re.compile(r"^(?:play|search)\s+(.+?)\s+on\s+youtube$", re.I)
+_YT_PLAY_RE = re.compile(r"^(?:play\s+(.+?)(?:\s+on\s+youtube)?|search\s+(.+?)\s+on\s+youtube)$", re.I)
 _EXCEL_GO_ROW_RE = re.compile(r"^go\s+to\s+row\s+(\d{1,6})$", re.I)
 _EXCEL_GO_CELL_RE = re.compile(r"^go\s+to\s+(?:cell\s+)?([a-z]{1,3}\d{1,6})$", re.I)
 _EXCEL_WRITE_CELL_RE = re.compile(r"^(?:type|write|put)\s+(.+?)\s+in(?:to)?\s+(?:cell\s+)?([a-z]{1,3}\d{1,6})$", re.I)
@@ -101,7 +102,7 @@ def _try_direct_windows_tool(text: str) -> tuple[bool, str]:
 
     m_yt = _YT_PLAY_RE.match(clean)
     if m_yt is not None:
-        query = m_yt.group(1).strip()
+        query = (m_yt.group(1) or m_yt.group(2) or "").strip()
         try:
             url = resolve_youtube_url(query)
             webbrowser.open(url)
@@ -155,7 +156,12 @@ def speak_offline_windows(text: str, *, blocking: bool = False) -> None:
 
     def _run_tts() -> None:
         try:
-            subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], check=False, timeout=10)
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                check=False,
+                timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         except Exception:
             pass
 
@@ -221,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wav", default=None, help="Transcribe and run a local WAV file offline")
     parser.add_argument("--seconds", type=float, default=4.0, help="Recording length per voice command (default: 4s)")
     parser.add_argument("--vad-threshold", type=float, default=0.010, help="Mic RMS speech threshold (default: 0.010)")
-    parser.add_argument("--backend", choices=["faster-whisper", "whisper-server"], default="whisper-server")
+    parser.add_argument("--backend", choices=["faster-whisper", "whisper-server", "groq-whisper"], default="whisper-server")
     parser.add_argument("--whisper-url", default="http://127.0.0.1:8178/v1/audio/transcriptions")
     parser.add_argument("--model", default="base", help="faster-whisper model size (tiny/base/small)")
     parser.add_argument("--language", default="", help="Optional ISO language hint (en, hi, auto)")
@@ -254,11 +260,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     # Keep local STT model AND UIA COM bridge warm across turns (eliminates 2-5s cold PowerShell startup!).
-    cached_stt: LoopbackWhisperClient | FasterWhisperLocalSTT = (
-        LoopbackWhisperClient(endpoint_url=args.whisper_url, language=args.language)
-        if args.backend == "whisper-server"
-        else FasterWhisperLocalSTT(model_size=args.model, language=args.language or None)
-    )
+    cached_stt: LoopbackWhisperClient | FasterWhisperLocalSTT | GroqWhisperSTT
+    if args.backend == "whisper-server":
+        cached_stt = LoopbackWhisperClient(endpoint_url=args.whisper_url, language=args.language)
+    elif args.backend == "groq-whisper":
+        cached_stt = GroqWhisperSTT(language=args.language)
+    else:
+        cached_stt = FasterWhisperLocalSTT(model_size=args.model, language=args.language or None)
     warm_uia: UiaBridge | None = UiaBridge() if is_windows() else None
     last_agent_question = ""
     last_question_ts = 0.0

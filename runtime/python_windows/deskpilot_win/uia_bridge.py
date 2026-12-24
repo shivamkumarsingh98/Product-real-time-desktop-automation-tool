@@ -381,6 +381,7 @@ class UiaBridge:
             text=True,
             encoding="utf-8",
             bufsize=1,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         assert proc.stdout is not None
         ready_line = self._readline_with_timeout(proc, self.timeout_s)

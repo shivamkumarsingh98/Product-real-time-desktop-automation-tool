@@ -93,8 +93,16 @@ def cmd_setup() -> int:
             else:
                 print(f"Note: {detail}. You can install 'keyring' or set DESKPILOT_API_KEY env var.")
 
-    model = input("Whisper model size [base (fast, default) / small (more accurate)]: ").strip().lower()
-    cfg["whisper_model"] = "small" if model == "small" else "base"
+    stt_choice = input(
+        "Voice-to-text engine [1=Groq Whisper Turbo (~0.3s, best accuracy, default), 2=Offline local Whisper]: "
+    ).strip() or "1"
+    if stt_choice == "2":
+        cfg["stt_backend"] = "faster-whisper"
+        model = input("Whisper model size [base (fast, default) / small (more accurate)]: ").strip().lower()
+        cfg["whisper_model"] = "small" if model == "small" else "base"
+    else:
+        cfg["stt_backend"] = "groq-whisper"
+        cfg["whisper_model"] = "base"
 
     opt_in = input("Share anonymous failure timings/error codes (NO transcripts/screenshots)? [y/N]: ").strip().lower()
     set_telemetry_enabled(opt_in == "y")
@@ -135,15 +143,16 @@ def cmd_report(*, send: bool = False) -> int:
     return 0
 
 
-def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = False) -> int:
+def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = True) -> int:
     logger = get_app_logger()
     cfg = load_config()
     token = get_or_create_owner_token()
     provider = str(cfg.get("provider") or DEFAULT_PROVIDER)
     base_url = str(cfg.get("base_url") or DEFAULT_BASE_URL)
     whisper_model = str(cfg.get("whisper_model") or "base")
+    stt_backend = str(cfg.get("stt_backend") or "faster-whisper")
     vad_threshold = str(cfg.get("vad_threshold") or "0.008")
-    logger.info("cmd_run provider=%s port=%s mode=%s vad=%s", provider, port, mode, vad_threshold)
+    logger.info("cmd_run provider=%s stt=%s port=%s mode=%s vad=%s", provider, stt_backend, port, mode, vad_threshold)
 
     env = os.environ.copy()
     env["DESKPILOT_OWNER_TOKEN"] = token
@@ -157,7 +166,7 @@ def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = Fa
 
     voice_argv = [
         "--backend",
-        "faster-whisper",
+        stt_backend,
         "--model",
         whisper_model,
         "--language",
@@ -269,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run = sub.add_parser("run", help="Start engine + hands-free voice in one command")
     p_run.add_argument("--port", type=int, default=9420)
     p_run.add_argument("--mode", choices=["simulate", "silent", "control", "coach"], default="control")
-    p_run.add_argument("--approve-close", action="store_true", help="Auto-approve graceful WM_CLOSE")
+    p_run.add_argument("--no-approve-close", action="store_true", help="Require Yes/No confirmation before graceful WM_CLOSE")
     p_ui = sub.add_parser("ui", help="Launch floating top-center DeskPilot pill overlay")
     p_ui.add_argument("--port", type=int, default=9420)
     p_ui.add_argument("--mode", choices=["simulate", "silent", "control", "coach"], default="control")
@@ -282,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "report":
         return cmd_report(send=bool(args.send))
     if args.command == "run":
-        return cmd_run(port=args.port, mode=args.mode, approve_close=bool(args.approve_close))
+        return cmd_run(port=args.port, mode=args.mode, approve_close=not bool(args.no_approve_close))
     if args.command == "ui":
         return cmd_ui(port=args.port, mode=args.mode)
     return 1
