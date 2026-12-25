@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "engine" / "src"))
 
 from .app_logging import LOG_FILE, get_app_logger
+from .dashboard_ui import DashboardUI
 from .floating_pill import launch_pill_app
 from .mic_winmm import mic_device_count, record_pcm16
 from .privacy_telemetry import (
@@ -25,6 +26,8 @@ from .privacy_telemetry import (
     set_telemetry_enabled,
 )
 from .runner import run_doctor
+from .uia_native import is_native_uia_available
+from .updater import CURRENT_VERSION, check_latest_release
 from .vault import (
     CONFIG_FILE,
     get_or_create_owner_token,
@@ -40,9 +43,11 @@ DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
 
 
 def cmd_doctor() -> int:
+    print(f"deskpilot_version={CURRENT_VERSION}")
     print(f"os={platform.system()} {platform.version()}")
     print(f"python={sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
     print(f"mic_devices={mic_device_count()}")
+    print(f"native_uia={is_native_uia_available()}")
     print(f"config_file={CONFIG_FILE} exists={CONFIG_FILE.exists()}")
     print(f"telemetry_opt_in={is_telemetry_enabled()}")
     key_present = bool(retrieve_api_key("groq") or retrieve_api_key("gemini") or os.environ.get("DESKPILOT_API_KEY"))
@@ -150,7 +155,10 @@ def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = Tr
     provider = str(cfg.get("provider") or DEFAULT_PROVIDER)
     base_url = str(cfg.get("base_url") or DEFAULT_BASE_URL)
     whisper_model = str(cfg.get("whisper_model") or "base")
-    stt_backend = str(cfg.get("stt_backend") or "faster-whisper")
+    key_name = "gemini" if provider.startswith("gemini:") else "groq"
+    api_key = retrieve_api_key(key_name)
+    default_stt = "groq-whisper" if (key_name == "groq" and api_key) else "faster-whisper"
+    stt_backend = str(cfg.get("stt_backend") or default_stt)
     vad_threshold = str(cfg.get("vad_threshold") or "0.008")
     logger.info("cmd_run provider=%s stt=%s port=%s mode=%s vad=%s", provider, stt_backend, port, mode, vad_threshold)
 
@@ -159,8 +167,6 @@ def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = Tr
     env["PYTHONPATH"] = f"{ROOT / 'runtime' / 'python_windows'};{ROOT / 'engine' / 'src'}"
     if base_url and provider.startswith("openai-compatible:"):
         env["DESKPILOT_OPENAI_COMPATIBLE_BASE_URL"] = base_url
-    key_name = "gemini" if provider.startswith("gemini:") else "groq"
-    api_key = retrieve_api_key(key_name)
     if api_key and not env.get("DESKPILOT_API_KEY"):
         env["DESKPILOT_API_KEY"] = api_key
 
@@ -170,8 +176,9 @@ def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = Tr
         "--model",
         whisper_model,
         "--language",
-        "en",
+        "auto",
         "--hands-free",
+        "--stream-vad",
         "--seconds",
         "2.5",
         "--vad-threshold",
@@ -234,26 +241,34 @@ def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = Tr
                 engine_proc.kill()
 
 
-def cmd_ui(*, port: int = 9420, mode: str = "control") -> int:
+def cmd_update() -> int:
+    info = check_latest_release()
+    if info is None:
+        print("Could not check for updates (offline or GitHub unreachable).")
+        return 1
+    if info.update_available:
+        print(f"Update available: v{info.current_version} -> v{info.latest_version}")
+        print(f"Download: {info.release_url}")
+    else:
+        print(f"DeskPilot is up to date (v{info.current_version}).")
+    return 0
+
+
+def cmd_ui(*, port: int = 9420, mode: str = "control", auto_start: bool = False) -> int:
     """Launch the frameless floating DeskPilot pill UI (no terminal required)."""
     active_proc: list[subprocess.Popen[bytes] | None] = [None]
+
+    def _sub_cmd(sub: str) -> list[str]:
+        if getattr(sys, "frozen", False):
+            return [sys.executable, sub, "--port", str(port), "--mode", mode]
+        return [sys.executable, "-m", "deskpilot_win.deskpilot_cli", sub, "--port", str(port), "--mode", mode]
 
     def _start() -> None:
         if active_proc[0] is not None and active_proc[0].poll() is None:
             return
-        cmd = [sys.executable, "run", "--port", str(port), "--mode", mode] if getattr(sys, "frozen", False) else [
-            sys.executable,
-            "-m",
-            "deskpilot_win.deskpilot_cli",
-            "run",
-            "--port",
-            str(port),
-            "--mode",
-            mode,
-        ]
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         active_proc[0] = subprocess.Popen(
-            cmd,
+            _sub_cmd("run"),
             stdout=open(LOG_FILE, "a", encoding="utf-8"),
             stderr=subprocess.STDOUT,
             creationflags=creation_flags,
@@ -265,7 +280,20 @@ def cmd_ui(*, port: int = 9420, mode: str = "control") -> int:
             proc.terminate()
             active_proc[0] = None
 
-    return launch_pill_app(_start, _stop)
+    def _open_settings() -> None:
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.Popen(_sub_cmd("dashboard"), creationflags=creation_flags)
+
+    return launch_pill_app(_start, _stop, settings_fn=_open_settings, auto_start=auto_start)
+
+
+def cmd_dashboard(*, port: int = 9420, mode: str = "control") -> int:
+    """Open the Settings & Launcher GUI; clicking Start Voice Control hides it and opens the top pill."""
+
+    def _launch_pill() -> None:
+        cmd_ui(port=port, mode=mode, auto_start=True)
+
+    return DashboardUI(on_start_voice=_launch_pill).run()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -273,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("setup", help="Run first-time interactive setup wizard")
     sub.add_parser("doctor", help="Check Windows, mic, config, and API key status")
+    sub.add_parser("update", help="Check GitHub Releases for a newer DeskPilot version")
     p_rep = sub.add_parser("report", help="Preview redacted last failure report")
     p_rep.add_argument("--send", action="store_true", help="Open prefilled redacted GitHub Issue in browser")
     p_run = sub.add_parser("run", help="Start engine + hands-free voice in one command")
@@ -282,18 +311,25 @@ def main(argv: list[str] | None = None) -> int:
     p_ui = sub.add_parser("ui", help="Launch floating top-center DeskPilot pill overlay")
     p_ui.add_argument("--port", type=int, default=9420)
     p_ui.add_argument("--mode", choices=["simulate", "silent", "control", "coach"], default="control")
+    p_dash = sub.add_parser("dashboard", help="Open DeskPilot Settings & Launcher UI")
+    p_dash.add_argument("--port", type=int, default=9420)
+    p_dash.add_argument("--mode", choices=["simulate", "silent", "control", "coach"], default="control")
     args = parser.parse_args(argv)
 
     if args.command == "setup":
         return cmd_setup()
     if args.command == "doctor":
         return cmd_doctor()
+    if args.command == "update":
+        return cmd_update()
     if args.command == "report":
         return cmd_report(send=bool(args.send))
     if args.command == "run":
         return cmd_run(port=args.port, mode=args.mode, approve_close=not bool(args.no_approve_close))
     if args.command == "ui":
         return cmd_ui(port=args.port, mode=args.mode)
+    if args.command == "dashboard":
+        return cmd_dashboard(port=args.port, mode=args.mode)
     return 1
 
 

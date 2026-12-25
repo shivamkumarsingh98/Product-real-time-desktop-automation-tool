@@ -87,6 +87,13 @@ class TestV020UxAndSafety(unittest.TestCase):
         self.assertIn(b"whisper-large-v3-turbo", body)
         self.assertIn(b"RIFFWAVE", body)
 
+    def test_dashboard_mask_api_key(self) -> None:
+        from deskpilot_win.dashboard_ui import mask_api_key
+
+        self.assertEqual(mask_api_key(""), "Not configured")
+        self.assertEqual(mask_api_key("short"), "••••••••")
+        self.assertEqual(mask_api_key("gsk_1234567890abcd"), "gsk_••••••••abcd")
+
 
 if __name__ == "__main__":
     unittest.main()

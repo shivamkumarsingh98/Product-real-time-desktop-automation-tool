@@ -32,8 +32,10 @@ from .input_executor import WindowsExecutor
 from .killswitch import EscapeStopTracker, poll_windows_escape_pressed
 from .process_identity import bind_target_app, list_visible_windows, verify_process_alive
 from .uia_bridge import UiaBridge, UiaBridgeError
+from .uia_native import snapshot_native_uia
 from .uia_reader import inspect_window_controls_with_masks
 from .win32_types import enable_per_monitor_dpi_awareness, get_cursor_position, is_windows
+from .window_tracker import ActiveWindowTracker
 
 
 def run_doctor() -> int:
@@ -113,6 +115,8 @@ async def run_session(
 
     warned_capture = False
 
+    win_tracker = ActiveWindowTracker(ignore_consoles=True)
+
     async def _send_element_snapshot() -> int:
         nonlocal snap_seq
         if not is_windows():
@@ -120,10 +124,18 @@ async def run_session(
         t_snap = time.monotonic()
         vd = virtual_desktop_bounds()
         hwnd = int(target_hwnd or 0)
+        if hwnd == 0:
+            tracked = win_tracker.refresh()
+            if tracked is not None:
+                hwnd = tracked.hwnd
         els: list[dict] = []
         sec_regions: list[tuple[int, int, int, int]] = []
-        # H4: Prefer real Windows UI Automation tree (works on Chrome, Edge, VS Code, Electron, Win11 Notepad).
-        if uia_bridge is not None:
+        # Fast path: zero-PowerShell in-process UIA if `uiautomation` is installed.
+        native_snap = await asyncio.to_thread(snapshot_native_uia, hwnd, origin=(vd.x, vd.y))
+        if native_snap is not None and native_snap.elements:
+            els = native_snap.elements
+            sec_regions = native_snap.secure_regions
+        elif uia_bridge is not None:
             try:
                 snap = await asyncio.to_thread(uia_bridge.snapshot, hwnd, origin=(vd.x, vd.y))
                 els = snap.elements
@@ -137,7 +149,7 @@ async def run_session(
         snap_seq += 1
         snap_ms = round((time.monotonic() - t_snap) * 1000.0)
         preview_names = [str(e.get("name", "")) for e in els if e.get("name")][:6]
-        print(f"ui_snapshot=#{snap_seq} elements={len(els)} uia_ms={snap_ms} sample={preview_names}")
+        print(f"ui_snapshot=#{snap_seq} elements={len(els)} uia_ms={snap_ms} target={win_tracker.format_summary()} sample={preview_names}")
         await send_op(
             "runtime.elements",
             {

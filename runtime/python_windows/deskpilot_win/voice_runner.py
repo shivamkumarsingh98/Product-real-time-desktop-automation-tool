@@ -34,6 +34,7 @@ from .app_logging import get_app_logger
 from .groq_stt import GroqWhisperSTT
 from .mic_winmm import encode_wav_pcm16, mic_device_count, record_pcm16
 from .runner import run_session
+from .streaming_mic import record_utterance_streaming
 from .tools import (
     OfficeComError,
     YouTubeResolveError,
@@ -238,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--interactive-approve", action="store_true", help="Ask [y/N] before risky actions like close_app")
     parser.add_argument("--approve-close", action="store_true", help="Auto-approve graceful close_app (WM_CLOSE) without [y/N]")
     parser.add_argument("--hands-free", action="store_true", help="Keep listening continuously without pressing Enter")
+    parser.add_argument("--stream-vad", action="store_true", help="Use silence-endpointed streaming recording (no mid-sentence cut)")
     parser.add_argument("--speak", action="store_true", help="Enable free offline Windows TTS reply")
     parser.add_argument("--loop", action="store_true", help="Keep taking voice commands until stop/Ctrl+C")
     args = parser.parse_args(argv)
@@ -284,8 +286,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if args.loop and not args.hands_free:
                 input("Press Enter and speak your command (Ctrl+C to quit)... ")
-            print(f"Listening ({args.seconds:.1f}s)...")
-            pcm = record_pcm16(args.seconds)
+            if args.stream_vad:
+                print("Listening (streaming VAD)...")
+                pcm = record_utterance_streaming(vad_threshold=args.vad_threshold)
+                if not pcm:
+                    continue
+            else:
+                print(f"Listening ({args.seconds:.1f}s)...")
+                pcm = record_pcm16(args.seconds)
             rms = pcm16_rms(pcm)
             if not is_voiced_pcm16(pcm, threshold=args.vad_threshold):
                 if not args.hands_free:

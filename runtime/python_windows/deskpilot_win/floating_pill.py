@@ -20,9 +20,11 @@ class FloatingPillUI:
         self,
         *,
         on_toggle_listen: Callable[[bool], None] | None = None,
+        on_open_settings: Callable[[], None] | None = None,
         on_quit: Callable[[], None] | None = None,
     ) -> None:
         self._on_toggle_listen = on_toggle_listen
+        self._on_open_settings = on_open_settings
         self._on_quit = on_quit
         self._listening = False
         self._drag_x = 0
@@ -87,6 +89,20 @@ class FloatingPillUI:
         )
         self._log_btn.pack(side="left", padx=2)
 
+        self._settings_btn = tk.Button(
+            frame,
+            text="⚙",
+            command=self._open_settings,
+            bg="#334155",
+            fg="#E2E8F0",
+            relief="flat",
+            font=("Segoe UI", 9),
+            padx=5,
+            pady=1,
+            cursor="hand2",
+        )
+        self._settings_btn.pack(side="left", padx=1)
+
         self._quit_btn = tk.Button(
             frame,
             text="✕",
@@ -150,6 +166,10 @@ class FloatingPillUI:
         except Exception as exc:
             self._logger.warning("open_logs_failed=%s", exc)
 
+    def _open_settings(self) -> None:
+        if self._on_open_settings is not None:
+            threading.Thread(target=self._on_open_settings, daemon=True).start()
+
     def _handle_quit(self) -> None:
         if self._on_quit is not None:
             self._on_quit()
@@ -160,7 +180,13 @@ class FloatingPillUI:
         return 0
 
 
-def launch_pill_app(start_fn: Callable[[], None], stop_fn: Callable[[], None]) -> int:
+def launch_pill_app(
+    start_fn: Callable[[], None],
+    stop_fn: Callable[[], None],
+    settings_fn: Callable[[], None] | None = None,
+    *,
+    auto_start: bool = False,
+) -> int:
     """Run the DeskPilot floating pill connected to background engine/voice start & stop callbacks."""
 
     def _toggle(active: bool) -> None:
@@ -169,5 +195,7 @@ def launch_pill_app(start_fn: Callable[[], None], stop_fn: Callable[[], None]) -
         else:
             stop_fn()
 
-    pill = FloatingPillUI(on_toggle_listen=_toggle, on_quit=stop_fn)
+    pill = FloatingPillUI(on_toggle_listen=_toggle, on_open_settings=settings_fn, on_quit=stop_fn)
+    if auto_start:
+        pill.root.after(150, pill._handle_toggle)
     return pill.run()

@@ -2,7 +2,7 @@
 ; Compile with Inno Setup Compiler (ISCC): iscc packaging\windows\installer.iss
 
 #define MyAppName "DeskPilot"
-#define MyAppVersion "0.2.0"
+#define MyAppVersion "0.3.0"
 #define MyAppPublisher "DeskPilot"
 #define MyAppExeName "deskpilot.exe"
 
@@ -24,10 +24,14 @@ ChangesEnvironment=yes
 Source: "..\..\dist\DeskPilot\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\DeskPilot"; Filename: "{app}\deskpilot-gui.exe"; Parameters: "ui"
-Name: "{group}\DeskPilot (Console)"; Filename: "{app}\{#MyAppExeName}"; Parameters: "run"
+Name: "{group}\DeskPilot"; Filename: "{app}\deskpilot-gui.exe"; Parameters: "dashboard"
+Name: "{group}\DeskPilot Pill"; Filename: "{app}\deskpilot-gui.exe"; Parameters: "ui"
 Name: "{group}\DeskPilot Setup"; Filename: "{app}\{#MyAppExeName}"; Parameters: "setup"
-Name: "{group}\DeskPilot Doctor"; Filename: "{app}\{#MyAppExeName}"; Parameters: "doctor"
+Name: "{autodesktop}\DeskPilot"; Filename: "{app}\deskpilot-gui.exe"; Parameters: "dashboard"
+
+[Run]
+; Open the clean GUI Settings & Launch dashboard right after install (no console flash).
+Filename: "{app}\deskpilot-gui.exe"; Parameters: "dashboard"; Description: "Launch DeskPilot"; Flags: postinstall skipifsilent
 
 [Registry]
 ; Add {app} to the user's PATH so `deskpilot run` works from any CMD/PowerShell window.
