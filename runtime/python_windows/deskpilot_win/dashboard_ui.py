@@ -1,4 +1,4 @@
-"""Modern light two-pane desktop UI for PilotOS / DeskPilot (clean sidebar + spacious main canvas)."""
+"""Modern light two-pane desktop UI for PilotOS with rounded controls, icon launcher, and in-app Billing."""
 
 from __future__ import annotations
 
@@ -24,17 +24,21 @@ BILLING_URLS: dict[str, str] = {
     "gemini": "https://aistudio.google.com/app/billing",
 }
 
-# Clean airy light palette
-SIDEBAR_BG = "#F3F4F6"
-SIDEBAR_ACTIVE = "#E5E7EB"
+SIDEBAR_BG = "#F6F7F9"
+SIDEBAR_ACTIVE = "#ECEEF2"
 CANVAS_BG = "#FFFFFF"
+CARD_BG = "#FAFAFB"
 BORDER_SUBTLE = "#E5E7EB"
 TEXT_PRIMARY = "#0F172A"
+TEXT_SECONDARY = "#475569"
 TEXT_MUTED = "#64748B"
 ACCENT = "#4F46E5"
 ACCENT_HOVER = "#4338CA"
 STATUS_OK = "#10B981"
+STATUS_OK_BG = "#ECFDF5"
 STATUS_WARN = "#F59E0B"
+DARK = "#0F172A"
+DARK_HOVER = "#1E293B"
 
 
 def mask_api_key(key: str) -> str:
@@ -47,8 +51,67 @@ def mask_api_key(key: str) -> str:
     return f"{clean[:4]}••••••••{clean[-4:]}"
 
 
+def _draw_round_rect(canvas: tk.Canvas, x1: float, y1: float, x2: float, y2: float, r: float, **kwargs: object) -> int:
+    """Draw a smooth rounded rectangle polygon on a Tkinter Canvas."""
+    points = [
+        x1 + r, y1,
+        x2 - r, y1,
+        x2, y1,
+        x2, y1 + r,
+        x2, y2 - r,
+        x2, y2,
+        x2 - r, y2,
+        x1 + r, y2,
+        x1, y2,
+        x1, y2 - r,
+        x1, y1 + r,
+        x1, y1,
+    ]
+    return canvas.create_polygon(points, smooth=True, **kwargs)  # type: ignore[arg-type]
+
+
+class _PillButton(tk.Canvas):
+    """Smooth rounded button widget with hover state (replaces blocky default tk.Button)."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        *,
+        text: str,
+        command: Callable[[], None],
+        width: int = 136,
+        height: int = 38,
+        bg: str = ACCENT,
+        hover_bg: str = ACCENT_HOVER,
+        fg: str = "#FFFFFF",
+        border: str = "",
+        parent_bg: str = CANVAS_BG,
+        radius: int = 12,
+        font: tuple[str, int, str] = ("Segoe UI", 9, "bold"),
+    ) -> None:
+        super().__init__(parent, width=width, height=height, bg=parent_bg, highlightthickness=0, cursor="hand2")
+        self._command = command
+        self._bg = bg
+        self._hover_bg = hover_bg
+        self._rect = _draw_round_rect(
+            self,
+            1,
+            1,
+            width - 1,
+            height - 1,
+            radius,
+            fill=bg,
+            outline=border or bg,
+            width=1,
+        )
+        self.create_text(width / 2, height / 2, text=text, fill=fg, font=font)
+        self.bind("<Enter>", lambda _e: self.itemconfig(self._rect, fill=self._hover_bg))
+        self.bind("<Leave>", lambda _e: self.itemconfig(self._rect, fill=self._bg))
+        self.bind("<Button-1>", lambda _e: self._command())
+
+
 class DashboardUI:
-    """Minimal two-pane desktop window with sidebar navigation and spacious voice home."""
+    """Minimal modern two-pane desktop window with Home, API & Models, and in-app Billing."""
 
     def __init__(self, *, on_start_voice: Callable[[], None] | None = None) -> None:
         self._on_start_voice = on_start_voice
@@ -57,35 +120,42 @@ class DashboardUI:
 
         self.root = tk.Tk()
         self.root.title("PilotOS")
-        win_w, win_h = 880, 560
+        win_w, win_h = 900, 580
         self.root.geometry(f"{win_w}x{win_h}")
-        self.root.minsize(760, 480)
+        self.root.minsize(780, 500)
         self.root.configure(bg=CANVAS_BG)
 
-        # Center on screen
         self.root.update_idletasks()
         x = (self.root.winfo_screenwidth() - win_w) // 2
         y = (self.root.winfo_screenheight() - win_h) // 2
         self.root.geometry(f"{win_w}x{win_h}+{max(0, x)}+{max(0, y)}")
 
-        # Subtle ttk combobox styling
+        # Clean flat white combobox styling (removes gray 3D look)
         style = ttk.Style(self.root)
         try:
-            style.theme_use("clam")
+            style.theme_use("default")
         except tk.TclError:
             pass
         style.configure(
-            "Clean.TCombobox",
-            fieldbackground="#F9FAFB",
-            background="#F9FAFB",
+            "Modern.TCombobox",
+            fieldbackground="#FFFFFF",
+            background="#FFFFFF",
+            foreground=TEXT_PRIMARY,
             bordercolor=BORDER_SUBTLE,
-            lightcolor=BORDER_SUBTLE,
-            darkcolor=BORDER_SUBTLE,
-            padding=6,
+            arrowcolor=TEXT_SECONDARY,
+            lightcolor="#FFFFFF",
+            darkcolor="#FFFFFF",
+            padding=(10, 8),
+        )
+        style.map(
+            "Modern.TCombobox",
+            fieldbackground=[("readonly", "#FFFFFF"), ("active", "#FFFFFF")],
+            selectbackground=[("readonly", "#FFFFFF")],
+            selectforeground=[("readonly", TEXT_PRIMARY)],
+            bordercolor=[("focus", ACCENT), ("active", "#CBD5E1")],
         )
 
-        # Layout: Left sidebar + 1px divider + Main canvas
-        self._sidebar = tk.Frame(self.root, bg=SIDEBAR_BG, width=220)
+        self._sidebar = tk.Frame(self.root, bg=SIDEBAR_BG, width=228)
         self._sidebar.pack(side="left", fill="y")
         self._sidebar.pack_propagate(False)
 
@@ -118,32 +188,28 @@ class DashboardUI:
         )
 
     def _build_sidebar(self) -> None:
-        # Brand header
         brand_row = tk.Frame(self._sidebar, bg=SIDEBAR_BG)
-        brand_row.pack(fill="x", padx=18, pady=(20, 18))
+        brand_row.pack(fill="x", padx=20, pady=(22, 22))
 
-        badge = tk.Canvas(brand_row, width=28, height=28, bg=SIDEBAR_BG, highlightthickness=0)
-        badge.create_oval(2, 2, 26, 26, fill=ACCENT, outline="")
-        badge.create_text(14, 14, text="P", fill="#FFFFFF", font=("Segoe UI", 12, "bold"))
-        badge.pack(side="left", padx=(0, 8))
+        badge = tk.Canvas(brand_row, width=32, height=32, bg=SIDEBAR_BG, highlightthickness=0)
+        _draw_round_rect(badge, 1, 1, 31, 31, 10, fill="#F94B25", outline="")
+        badge.create_oval(6, 4, 24, 13, fill="#FF7A59", outline="", stipple="gray50")
+        badge.create_polygon(9, 9, 23, 14, 17, 17, 14, 24, fill="#FFFFFF", outline="#FFFFFF", width=1, joinstyle="round")
+        badge.pack(side="left", padx=(0, 10))
 
-        tk.Label(
-            brand_row,
-            text="PilotOS",
-            bg=SIDEBAR_BG,
-            fg=TEXT_PRIMARY,
-            font=("Segoe UI", 14, "bold"),
-        ).pack(side="left")
+        tk.Label(brand_row, text="PilotOS", bg=SIDEBAR_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 14, "bold")).pack(
+            side="left"
+        )
 
-        # Navigation items
-        nav_items = [
-            ("home", "Home"),
-            ("settings", "API & Models"),
-        ]
-        for key, label in nav_items:
+        # Primary nav
+        for key, label in (
+            ("home", "⌂   Home"),
+            ("settings", "⚙   API & Models"),
+            ("billing", "◈   Billing & Usage"),
+        ):
             btn = tk.Button(
                 self._sidebar,
-                text=f"  {label}",
+                text=label,
                 anchor="w",
                 command=lambda k=key: self._show_page(k),
                 bg=SIDEBAR_BG,
@@ -151,63 +217,64 @@ class DashboardUI:
                 activebackground=SIDEBAR_ACTIVE,
                 activeforeground=TEXT_PRIMARY,
                 relief="flat",
+                borderwidth=0,
                 font=("Segoe UI", 10),
-                padx=12,
-                pady=8,
+                padx=14,
+                pady=9,
                 cursor="hand2",
             )
             btn.pack(fill="x", padx=12, pady=2)
             self._nav_buttons[key] = btn
 
-        # External quick actions
-        tk.Frame(self._sidebar, bg=BORDER_SUBTLE, height=1).pack(fill="x", padx=16, pady=12)
-
-        for label, cmd in (
-            ("  Billing & Usage", self._open_billing),
-            ("  View Logs", self._open_logs),
-        ):
-            tk.Button(
-                self._sidebar,
-                text=label,
-                anchor="w",
-                command=cmd,
-                bg=SIDEBAR_BG,
-                fg=TEXT_MUTED,
-                activebackground=SIDEBAR_ACTIVE,
-                activeforeground=TEXT_PRIMARY,
-                relief="flat",
-                font=("Segoe UI", 9),
-                padx=12,
-                pady=6,
-                cursor="hand2",
-            ).pack(fill="x", padx=12, pady=1)
-
-        # Bottom status & launch pill button
-        bottom = tk.Frame(self._sidebar, bg=SIDEBAR_BG)
-        bottom.pack(side="bottom", fill="x", padx=14, pady=16)
-
-        status_row = tk.Frame(bottom, bg=SIDEBAR_BG)
-        status_row.pack(fill="x", pady=(0, 10))
-        self._sidebar_dot = tk.Canvas(status_row, width=10, height=10, bg=SIDEBAR_BG, highlightthickness=0)
-        self._sidebar_dot_id = self._sidebar_dot.create_oval(1, 1, 9, 9, fill=STATUS_WARN, outline="")
-        self._sidebar_dot.pack(side="left", padx=(4, 6))
-        self._sidebar_status_lbl = tk.Label(status_row, text="", bg=SIDEBAR_BG, fg=TEXT_MUTED, font=("Segoe UI", 8))
-        self._sidebar_status_lbl.pack(side="left")
+        tk.Frame(self._sidebar, bg=BORDER_SUBTLE, height=1).pack(fill="x", padx=18, pady=14)
 
         tk.Button(
-            bottom,
-            text="Open Floating Pill",
-            command=self._start_and_hide,
-            bg="#0F172A",
-            fg="#FFFFFF",
-            activebackground="#1E293B",
-            activeforeground="#FFFFFF",
+            self._sidebar,
+            text="☰   View Logs",
+            anchor="w",
+            command=self._open_logs,
+            bg=SIDEBAR_BG,
+            fg=TEXT_MUTED,
+            activebackground=SIDEBAR_ACTIVE,
+            activeforeground=TEXT_PRIMARY,
             relief="flat",
-            font=("Segoe UI", 9, "bold"),
-            padx=12,
-            pady=8,
+            borderwidth=0,
+            font=("Segoe UI", 9),
+            padx=14,
+            pady=7,
             cursor="hand2",
-        ).pack(fill="x")
+        ).pack(fill="x", padx=12, pady=1)
+
+        # Bottom compact status + circular launcher icon (replaces boxy "Open Floating Pill" button)
+        bottom = tk.Frame(self._sidebar, bg=SIDEBAR_BG)
+        bottom.pack(side="bottom", fill="x", padx=18, pady=18)
+
+        footer_row = tk.Frame(bottom, bg=SIDEBAR_BG)
+        footer_row.pack(fill="x")
+
+        status_col = tk.Frame(footer_row, bg=SIDEBAR_BG)
+        status_col.pack(side="left", fill="y", pady=6)
+
+        status_line = tk.Frame(status_col, bg=SIDEBAR_BG)
+        status_line.pack(anchor="w")
+        self._sidebar_dot = tk.Canvas(status_line, width=10, height=10, bg=SIDEBAR_BG, highlightthickness=0)
+        self._sidebar_dot_id = self._sidebar_dot.create_oval(1, 1, 9, 9, fill=STATUS_WARN, outline="")
+        self._sidebar_dot.pack(side="left", padx=(0, 6))
+        self._sidebar_status_lbl = tk.Label(status_line, text="", bg=SIDEBAR_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 9, "bold"))
+        self._sidebar_status_lbl.pack(side="left")
+
+        tk.Label(status_col, text="Test User · Unlimited", bg=SIDEBAR_BG, fg=TEXT_MUTED, font=("Segoe UI", 8)).pack(
+            anchor="w", pady=(2, 0)
+        )
+
+        # Sleek circular floating-pill launch icon button
+        icon_btn = tk.Canvas(footer_row, width=42, height=42, bg=SIDEBAR_BG, highlightthickness=0, cursor="hand2")
+        circle = icon_btn.create_oval(2, 2, 40, 40, fill=DARK, outline="")
+        icon_btn.create_polygon(16, 13, 16, 29, 29, 21, fill="#FFFFFF", outline="")
+        icon_btn.bind("<Enter>", lambda _e: icon_btn.itemconfig(circle, fill=ACCENT))
+        icon_btn.bind("<Leave>", lambda _e: icon_btn.itemconfig(circle, fill=DARK))
+        icon_btn.bind("<Button-1>", lambda _e: self._start_and_hide())
+        icon_btn.pack(side="right")
 
         self._refresh_sidebar_status()
 
@@ -220,104 +287,101 @@ class DashboardUI:
     def _show_page(self, page: str) -> None:
         self._active_page = page
         for key, btn in self._nav_buttons.items():
+            is_active = key == page
             btn.configure(
-                bg=SIDEBAR_ACTIVE if key == page else SIDEBAR_BG,
-                font=("Segoe UI", 10, "bold" if key == page else "normal"),
+                bg=SIDEBAR_ACTIVE if is_active else SIDEBAR_BG,
+                fg=TEXT_PRIMARY if is_active else TEXT_SECONDARY,
+                font=("Segoe UI", 10, "bold" if is_active else "normal"),
             )
         self._clear_main()
         if page == "settings":
             self._render_settings_page()
+        elif page == "billing":
+            self._render_billing_page()
         else:
             self._render_home_page()
 
     def _render_home_page(self) -> None:
-        # Top subtle status row
         top = tk.Frame(self._main, bg=CANVAS_BG)
-        top.pack(fill="x", padx=28, pady=(18, 0))
-        tk.Label(
-            top,
-            text="Windows Desktop Voice Assistant",
-            bg=CANVAS_BG,
-            fg=TEXT_MUTED,
-            font=("Segoe UI", 9),
-        ).pack(side="left")
+        top.pack(fill="x", padx=32, pady=(20, 0))
+        tk.Label(top, text="PilotOS Desktop · Windows", bg=CANVAS_BG, fg=TEXT_MUTED, font=("Segoe UI", 9)).pack(
+            side="left"
+        )
 
-        # Spacious centered hero ("Ready when you are.")
         center = tk.Frame(self._main, bg=CANVAS_BG)
         center.place(relx=0.5, rely=0.47, anchor="center")
 
-        tk.Label(
-            center,
-            text="Ready when you are.",
-            bg=CANVAS_BG,
-            fg=TEXT_PRIMARY,
-            font=("Segoe UI", 26, "bold"),
-        ).pack(pady=(0, 22))
-
-        # Sleek rounded-feel command bar container
-        bar = tk.Frame(
-            center,
-            bg="#F9FAFB",
-            highlightbackground=BORDER_SUBTLE,
-            highlightthickness=1,
-            padx=18,
-            pady=10,
+        tk.Label(center, text="Ready when you are.", bg=CANVAS_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 28, "bold")).pack(
+            pady=(0, 24)
         )
-        bar.pack(ipadx=10)
 
-        tk.Label(
-            bar,
-            text="Speak a command — PilotOS runs silently in the background",
-            bg="#F9FAFB",
-            fg=TEXT_MUTED,
+        # Rounded modern command bar
+        bar_canvas = tk.Canvas(center, width=520, height=62, bg=CANVAS_BG, highlightthickness=0)
+        _draw_round_rect(bar_canvas, 2, 2, 518, 60, 20, fill=CARD_BG, outline=BORDER_SUBTLE, width=1)
+        bar_canvas.create_text(
+            24,
+            31,
+            anchor="w",
+            text="Speak a command — PilotOS runs quietly in the background",
+            fill=TEXT_MUTED,
             font=("Segoe UI", 10),
-        ).pack(side="left", padx=(0, 28))
+        )
+        bar_canvas.pack()
 
-        tk.Button(
-            bar,
-            text="Start Voice",
+        start_btn = _PillButton(
+            bar_canvas,
+            text="▶  Start Voice",
             command=self._start_and_hide,
+            width=128,
+            height=40,
             bg=ACCENT,
-            fg="#FFFFFF",
-            activebackground=ACCENT_HOVER,
-            activeforeground="#FFFFFF",
-            relief="flat",
-            font=("Segoe UI", 10, "bold"),
-            padx=18,
-            pady=7,
-            cursor="hand2",
-        ).pack(side="right")
+            hover_bg=ACCENT_HOVER,
+            parent_bg=CARD_BG,
+            radius=14,
+        )
+        bar_canvas.create_window(444, 31, window=start_btn)
 
-        # Quick hint chips
+        # Rounded quick-hint chips
         chips = tk.Frame(center, bg=CANVAS_BG)
-        chips.pack(pady=(18, 0))
+        chips.pack(pady=(20, 0))
         for hint in ('"Open Excel"', '"Play music on YouTube"', '"Take photo"'):
-            tk.Label(
-                chips,
-                text=hint,
-                bg="#F3F4F6",
-                fg=TEXT_MUTED,
-                font=("Segoe UI", 9),
-                padx=12,
-                pady=5,
-            ).pack(side="left", padx=5)
+            c = tk.Canvas(chips, width=len(hint) * 7 + 26, height=30, bg=CANVAS_BG, highlightthickness=0)
+            _draw_round_rect(c, 1, 1, len(hint) * 7 + 25, 29, 12, fill=SIDEBAR_BG, outline=BORDER_SUBTLE, width=1)
+            c.create_text((len(hint) * 7 + 26) / 2, 15, text=hint, fill=TEXT_SECONDARY, font=("Segoe UI", 8))
+            c.pack(side="left", padx=5)
 
     def _render_settings_page(self) -> None:
         wrap = tk.Frame(self._main, bg=CANVAS_BG)
-        wrap.pack(fill="both", expand=True, padx=44, pady=36)
+        wrap.pack(fill="both", expand=True, padx=48, pady=36)
 
-        tk.Label(wrap, text="API & Models", bg=CANVAS_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 20, "bold")).pack(anchor="w")
+        tk.Label(wrap, text="API & Models", bg=CANVAS_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 22, "bold")).pack(
+            anchor="w"
+        )
         tk.Label(
             wrap,
-            text="Manage your AI model, voice engine, and API key securely.",
+            text="Choose your AI model, voice engine, and update your API key.",
             bg=CANVAS_BG,
             fg=TEXT_MUTED,
             font=("Segoe UI", 10),
         ).pack(anchor="w", pady=(2, 22))
 
+        card = tk.Frame(
+            wrap,
+            bg=CARD_BG,
+            highlightbackground=BORDER_SUBTLE,
+            highlightthickness=1,
+            padx=24,
+            pady=22,
+        )
+        card.pack(fill="x")
+
         labels = [p[0] for p in PROVIDER_OPTIONS]
-        tk.Label(wrap, text="AI Model (LLM)", bg=CANVAS_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        p_box = ttk.Combobox(wrap, textvariable=self._provider_var, values=labels, state="readonly", style="Clean.TCombobox")
+        tk.Label(card, text="AI Model (LLM)", bg=CARD_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 9, "bold")).pack(
+            anchor="w"
+        )
+        p_box = ttk.Combobox(
+            card, textvariable=self._provider_var, values=labels, state="readonly", style="Modern.TCombobox"
+        )
         p_box.pack(fill="x", pady=(6, 16))
         p_box.bind("<<ComboboxSelected>>", lambda _e: self._refresh_key_label())
 
@@ -325,79 +389,156 @@ class DashboardUI:
             "Groq Whisper Turbo (~0.3s, Hindi/English)",
             "Offline Local Whisper (base/small)",
         ]
-        tk.Label(wrap, text="Voice Recognition (STT)", bg=CANVAS_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Combobox(wrap, textvariable=self._stt_var, values=stt_options, state="readonly", style="Clean.TCombobox").pack(
-            fill="x", pady=(6, 16)
+        tk.Label(card, text="Voice Recognition (STT)", bg=CARD_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 9, "bold")).pack(
+            anchor="w"
         )
+        ttk.Combobox(
+            card, textvariable=self._stt_var, values=stt_options, state="readonly", style="Modern.TCombobox"
+        ).pack(fill="x", pady=(6, 16))
 
-        tk.Label(wrap, text="API Key", bg=CANVAS_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        self._key_status_lbl = tk.Label(wrap, text="", bg=CANVAS_BG, fg=STATUS_OK, font=("Consolas", 9))
+        tk.Label(card, text="API Key", bg=CARD_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        self._key_status_lbl = tk.Label(card, text="", bg=CARD_BG, fg=STATUS_OK, font=("Consolas", 9))
         self._key_status_lbl.pack(anchor="w", pady=(2, 6))
 
-        key_row = tk.Frame(wrap, bg=CANVAS_BG)
-        key_row.pack(fill="x", pady=(0, 18))
+        key_row = tk.Frame(card, bg=CARD_BG)
+        key_row.pack(fill="x")
+        entry_wrap = tk.Frame(key_row, bg="#FFFFFF", highlightbackground=BORDER_SUBTLE, highlightthickness=1)
+        entry_wrap.pack(side="left", fill="x", expand=True, padx=(0, 10))
         self._key_entry = tk.Entry(
-            key_row,
+            entry_wrap,
             show="•",
-            bg="#F9FAFB",
+            bg="#FFFFFF",
             fg=TEXT_PRIMARY,
-            highlightbackground=BORDER_SUBTLE,
-            highlightthickness=1,
             relief="flat",
+            borderwidth=0,
             font=("Consolas", 10),
         )
-        self._key_entry.pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 10))
-        tk.Button(
+        self._key_entry.pack(fill="x", padx=10, ipady=8)
+
+        _PillButton(
             key_row,
             text="Save Key",
             command=self._save_key,
-            bg="#0F172A",
-            fg="#FFFFFF",
-            relief="flat",
-            font=("Segoe UI", 9, "bold"),
-            padx=16,
-            pady=7,
-            cursor="hand2",
+            width=104,
+            height=38,
+            bg=DARK,
+            hover_bg=DARK_HOVER,
+            parent_bg=CARD_BG,
+            radius=10,
         ).pack(side="right")
 
         action_row = tk.Frame(wrap, bg=CANVAS_BG)
-        action_row.pack(fill="x", pady=(6, 0))
-        tk.Button(
+        action_row.pack(fill="x", pady=(20, 0))
+        _PillButton(
             action_row,
-            text="Save Settings",
+            text="✓  Save Settings",
             command=self._save_settings,
+            width=150,
+            height=40,
             bg=ACCENT,
-            fg="#FFFFFF",
-            activebackground=ACCENT_HOVER,
-            activeforeground="#FFFFFF",
-            relief="flat",
-            font=("Segoe UI", 10, "bold"),
-            padx=18,
-            pady=8,
-            cursor="hand2",
+            hover_bg=ACCENT_HOVER,
+            parent_bg=CANVAS_BG,
+            radius=12,
         ).pack(side="left")
-        tk.Button(
+
+        _PillButton(
             action_row,
-            text="Open Billing / Usage",
-            command=self._open_billing,
-            bg="#F3F4F6",
+            text="View Billing",
+            command=lambda: self._show_page("billing"),
+            width=120,
+            height=40,
+            bg=SIDEBAR_BG,
+            hover_bg=SIDEBAR_ACTIVE,
             fg=TEXT_PRIMARY,
-            relief="flat",
-            font=("Segoe UI", 9),
-            padx=14,
-            pady=8,
-            cursor="hand2",
+            border=BORDER_SUBTLE,
+            parent_bg=CANVAS_BG,
+            radius=12,
         ).pack(side="left", padx=(10, 0))
 
         tk.Label(
             wrap,
-            text="Stored safely in Windows Credential Manager. Never saved in plain text.",
+            text="🔒 Stored securely in Windows Credential Manager — never saved in plain text.",
             bg=CANVAS_BG,
             fg=TEXT_MUTED,
             font=("Segoe UI", 8),
-        ).pack(anchor="w", pady=(18, 0))
+        ).pack(anchor="w", pady=(16, 0))
 
         self._refresh_key_label()
+
+    def _render_billing_page(self) -> None:
+        wrap = tk.Frame(self._main, bg=CANVAS_BG)
+        wrap.pack(fill="both", expand=True, padx=48, pady=36)
+
+        tk.Label(wrap, text="Billing & Usage", bg=CANVAS_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 22, "bold")).pack(
+            anchor="w"
+        )
+        tk.Label(
+            wrap,
+            text="Your current PilotOS access plan.",
+            bg=CANVAS_BG,
+            fg=TEXT_MUTED,
+            font=("Segoe UI", 10),
+        ).pack(anchor="w", pady=(2, 22))
+
+        # Modern Plan Card
+        card = tk.Frame(
+            wrap,
+            bg=CARD_BG,
+            highlightbackground=BORDER_SUBTLE,
+            highlightthickness=1,
+            padx=26,
+            pady=24,
+        )
+        card.pack(fill="x")
+
+        top_row = tk.Frame(card, bg=CARD_BG)
+        top_row.pack(fill="x")
+
+        tk.Label(top_row, text="Test User", bg=CARD_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 18, "bold")).pack(
+            side="left"
+        )
+
+        # Active green badge
+        badge = tk.Canvas(top_row, width=78, height=26, bg=CARD_BG, highlightthickness=0)
+        _draw_round_rect(badge, 1, 1, 77, 25, 11, fill=STATUS_OK_BG, outline="#A7F3D0", width=1)
+        badge.create_text(39, 13, text="● Active", fill="#059669", font=("Segoe UI", 8, "bold"))
+        badge.pack(side="right")
+
+        tk.Label(
+            card,
+            text="Unlimited Access",
+            bg=CARD_BG,
+            fg=ACCENT,
+            font=("Segoe UI", 24, "bold"),
+        ).pack(anchor="w", pady=(10, 14))
+
+        tk.Frame(card, bg=BORDER_SUBTLE, height=1).pack(fill="x", pady=(0, 14))
+
+        for label, value in (
+            ("Plan", "Test User (Unlimited Access)"),
+            ("Voice & AI Limits", "Unlimited"),
+            ("PilotOS Fee", "$0.00 / month"),
+        ):
+            row = tk.Frame(card, bg=CARD_BG)
+            row.pack(fill="x", pady=4)
+            tk.Label(row, text=label, bg=CARD_BG, fg=TEXT_MUTED, font=("Segoe UI", 9)).pack(side="left")
+            tk.Label(row, text=value, bg=CARD_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 9, "bold")).pack(side="right")
+
+        btn_row = tk.Frame(wrap, bg=CANVAS_BG)
+        btn_row.pack(fill="x", pady=(20, 0))
+        _PillButton(
+            btn_row,
+            text="↗  Open Provider Billing",
+            command=self._open_billing,
+            width=185,
+            height=40,
+            bg=SIDEBAR_BG,
+            hover_bg=SIDEBAR_ACTIVE,
+            fg=TEXT_PRIMARY,
+            border=BORDER_SUBTLE,
+            parent_bg=CANVAS_BG,
+            radius=12,
+        ).pack(side="left")
 
     def _selected_provider(self) -> tuple[str, str, str, str]:
         chosen = self._provider_var.get()
@@ -407,7 +548,7 @@ class DashboardUI:
         _label, _spec, _base, key_name = self._selected_provider()
         has_key = (not key_name) or bool(retrieve_api_key(key_name))
         self._sidebar_dot.itemconfig(self._sidebar_dot_id, fill=STATUS_OK if has_key else STATUS_WARN)
-        self._sidebar_status_lbl.config(text="API key ready" if has_key else "Setup API key")
+        self._sidebar_status_lbl.config(text="API Ready" if has_key else "Add API Key")
 
     def _refresh_key_label(self) -> None:
         self._refresh_sidebar_status()

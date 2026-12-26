@@ -16,6 +16,7 @@ DefaultGroupName={#MyAppName}
 PrivilegesRequired=lowest
 OutputDir=..\..\dist
 OutputBaseFilename=DeskPilot-Setup
+SetupIconFile=pilotos.ico
 Compression=lzma2
 SolidCompression=yes
 ChangesEnvironment=yes

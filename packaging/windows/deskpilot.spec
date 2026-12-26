@@ -39,6 +39,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=True,
+    icon=str(ROOT / "packaging" / "windows" / "pilotos.ico"),
 )
 exe_gui = EXE(
     pyz,
@@ -51,6 +52,7 @@ exe_gui = EXE(
     strip=False,
     upx=False,
     console=False,
+    icon=str(ROOT / "packaging" / "windows" / "pilotos.ico"),
 )
 coll = COLLECT(
     exe,

@@ -263,16 +263,48 @@ def cmd_ui(*, port: int = 9420, mode: str = "control", auto_start: bool = False)
             return [sys.executable, sub, "--port", str(port), "--mode", mode]
         return [sys.executable, "-m", "deskpilot_win.deskpilot_cli", sub, "--port", str(port), "--mode", mode]
 
-    def _start() -> None:
+    def _start(on_state: object | None = None, on_msg: object | None = None) -> None:
         if active_proc[0] is not None and active_proc[0].poll() is None:
             return
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        active_proc[0] = subprocess.Popen(
+        proc = subprocess.Popen(
             _sub_cmd("run"),
-            stdout=open(LOG_FILE, "a", encoding="utf-8"),
+            stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
             creationflags=creation_flags,
         )
+        active_proc[0] = proc
+
+        def _pump() -> None:
+            assert proc.stdout is not None
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with LOG_FILE.open("a", encoding="utf-8") as log_fh:
+                for line in proc.stdout:
+                    log_fh.write(line)
+                    log_fh.flush()
+                    s = line.strip()
+                    if callable(on_state) and callable(on_msg):
+                        if s.startswith("Listening"):
+                            on_state("listening")
+                        elif "transcribing..." in s:
+                            on_state("thinking")
+                        elif s.startswith("heard="):
+                            raw_h = s.split("=", 1)[1].split(" (lp=", 1)[0].strip().strip("'\"")
+                            if raw_h:
+                                on_msg(raw_h)
+                        elif s.startswith("action_exec=") or s.startswith("direct_tool="):
+                            on_state("working")
+                            if s.startswith("direct_tool="):
+                                on_msg(s.split("=", 1)[1].split(" ", 1)[0])
+                        elif s.startswith("agent_says="):
+                            on_msg(s.split("=", 1)[1].strip())
+                        elif "'status': 'error'" in s:
+                            on_state("error")
+
+        threading.Thread(target=_pump, daemon=True).start()
 
     def _stop() -> None:
         proc = active_proc[0]
