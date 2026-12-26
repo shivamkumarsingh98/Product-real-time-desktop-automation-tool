@@ -193,7 +193,6 @@ class DashboardUI:
 
         badge = tk.Canvas(brand_row, width=32, height=32, bg=SIDEBAR_BG, highlightthickness=0)
         _draw_round_rect(badge, 1, 1, 31, 31, 10, fill="#F94B25", outline="")
-        badge.create_oval(6, 4, 24, 13, fill="#FF7A59", outline="", stipple="gray50")
         badge.create_polygon(9, 9, 23, 14, 17, 17, 14, 24, fill="#FFFFFF", outline="#FFFFFF", width=1, joinstyle="round")
         badge.pack(side="left", padx=(0, 10))
 

@@ -287,21 +287,22 @@ def main(argv: list[str] | None = None) -> int:
             if args.loop and not args.hands_free:
                 input("Press Enter and speak your command (Ctrl+C to quit)... ")
             if args.stream_vad:
-                print("Listening (streaming VAD)...")
+                print("Listening (streaming VAD)...", flush=True)
                 pcm = record_utterance_streaming(vad_threshold=args.vad_threshold)
                 if not pcm:
                     continue
+                rms = pcm16_rms(pcm)
             else:
-                print(f"Listening ({args.seconds:.1f}s)...")
+                print(f"Listening ({args.seconds:.1f}s)...", flush=True)
                 pcm = record_pcm16(args.seconds)
-            rms = pcm16_rms(pcm)
-            if not is_voiced_pcm16(pcm, threshold=args.vad_threshold):
-                if not args.hands_free:
-                    print(f"silence detected (rms={rms:.4f} < {args.vad_threshold}) — skipped")
-                if not args.loop and not args.hands_free:
-                    return 0
-                continue
-            print(f"captured speech (rms={rms:.4f}) — transcribing...")
+                rms = pcm16_rms(pcm)
+                if not is_voiced_pcm16(pcm, threshold=args.vad_threshold):
+                    if not args.hands_free:
+                        print(f"silence detected (rms={rms:.4f} < {args.vad_threshold}) — skipped", flush=True)
+                    if not args.loop and not args.hands_free:
+                        return 0
+                    continue
+            print(f"captured speech (rms={rms:.4f}) — transcribing...", flush=True)
             wav_bytes = encode_wav_pcm16(pcm)
 
         t_stt0 = time.monotonic()
@@ -317,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
         stt_ms = round((time.monotonic() - t_stt0) * 1000.0)
 
         text = dedupe_repeated_phrase(text)
-        print(f"heard={text!r} (lp={avg_lp:.2f} ns={no_speech_p:.2f})")
+        print(f"heard={text!r} (lp={avg_lp:.2f} ns={no_speech_p:.2f})", flush=True)
         # Ignore empty, punctuation-only, low-confidence, or hallucinated Whisper output.
         cleaned_alpha = "".join(ch for ch in text if ch.isalnum())
         if len(cleaned_alpha) < 2:

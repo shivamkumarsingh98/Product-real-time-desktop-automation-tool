@@ -159,10 +159,11 @@ def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = Tr
     api_key = retrieve_api_key(key_name)
     default_stt = "groq-whisper" if (key_name == "groq" and api_key) else "faster-whisper"
     stt_backend = str(cfg.get("stt_backend") or default_stt)
-    vad_threshold = str(cfg.get("vad_threshold") or "0.008")
+    vad_threshold = str(cfg.get("vad_threshold") or "0.005")
     logger.info("cmd_run provider=%s stt=%s port=%s mode=%s vad=%s", provider, stt_backend, port, mode, vad_threshold)
 
     env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
     env["DESKPILOT_OWNER_TOKEN"] = token
     env["PYTHONPATH"] = f"{ROOT / 'runtime' / 'python_windows'};{ROOT / 'engine' / 'src'}"
     if base_url and provider.startswith("openai-compatible:"):
@@ -267,6 +268,8 @@ def cmd_ui(*, port: int = 9420, mode: str = "control", auto_start: bool = False)
         if active_proc[0] is not None and active_proc[0].poll() is None:
             return
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        child_env = os.environ.copy()
+        child_env["PYTHONUNBUFFERED"] = "1"
         proc = subprocess.Popen(
             _sub_cmd("run"),
             stdout=subprocess.PIPE,
@@ -274,6 +277,7 @@ def cmd_ui(*, port: int = 9420, mode: str = "control", auto_start: bool = False)
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=child_env,
             creationflags=creation_flags,
         )
         active_proc[0] = proc
