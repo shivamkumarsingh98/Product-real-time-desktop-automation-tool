@@ -319,6 +319,7 @@ def _cmd_run_locked(
 
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     env["DESKPILOT_OWNER_TOKEN"] = token
     env["PYTHONPATH"] = f"{ROOT / 'runtime' / 'python_windows'};{ROOT / 'engine' / 'src'}"
     if base_url and provider.startswith("openai-compatible:"):
@@ -326,13 +327,14 @@ def _cmd_run_locked(
     if api_key and not env.get("DESKPILOT_API_KEY"):
         env["DESKPILOT_API_KEY"] = api_key
 
+    stt_lang = str(cfg.get("language") or "en")
     voice_argv = [
         "--backend",
         stt_backend,
         "--model",
         whisper_model,
         "--language",
-        "auto",
+        stt_lang,
         "--hands-free",
         "--stream-vad",
         "--seconds",
@@ -460,6 +462,7 @@ def _cmd_ui_locked(*, port: int = 9420, mode: str = "control", auto_start: bool 
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         child_env = os.environ.copy()
         child_env["PYTHONUNBUFFERED"] = "1"
+        child_env["PYTHONIOENCODING"] = "utf-8"
         proc = subprocess.Popen(
             _sub_cmd("run"),
             stdout=subprocess.PIPE,

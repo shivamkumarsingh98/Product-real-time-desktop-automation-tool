@@ -7,7 +7,17 @@ from dataclasses import dataclass
 
 from .process_identity import WindowInfo, list_visible_windows
 
-_SELF_TITLES = frozenset({"deskpilot", "deskpilot confirmation"})
+_SELF_TITLES = frozenset(
+    {
+        "deskpilot",
+        "deskpilot confirmation",
+        "deskpilot pill",
+        "pilotos",
+        "pilotos desktop",
+        "pilotos confirmation",
+        "pilotos pill",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -20,11 +30,12 @@ class TrackedWindow:
 
 
 def is_self_window(win: WindowInfo, *, self_pid: int | None = None) -> bool:
-    """Return True if the window belongs to DeskPilot itself (overlay pill, GUI, or own process)."""
+    """Return True if the window belongs to DeskPilot/PilotOS itself (overlay pill, GUI, or own process)."""
     pid = os.getpid() if self_pid is None else self_pid
     if win.pid == pid:
         return True
-    if win.title.strip().lower() in _SELF_TITLES:
+    low_title = win.title.strip().lower()
+    if low_title in _SELF_TITLES or low_title.startswith("pilotos ") or low_title.startswith("deskpilot "):
         return True
     if win.exe_name.strip().lower() in {"deskpilot.exe", "deskpilot-gui.exe"}:
         return True

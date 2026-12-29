@@ -23,6 +23,7 @@ from deskpilot_win.deskpilot_cli import SingleInstanceLock, pick_free_port, wait
 from deskpilot_win.groq_stt import GroqWhisperSTT
 from deskpilot_win.streaming_mic import StreamingSegmenter, StreamingUtteranceConfig, calibrate_ambient_floor
 from deskpilot_win.voice_runner import is_retry_command, log_voice_event
+from deskpilot_win.window_tracker import WindowInfo, is_self_window
 
 
 def _pcm16_tone(amp: int, samples: int = 1600) -> bytes:
@@ -137,6 +138,10 @@ class ReliabilityFixTests(unittest.TestCase):
         self.assertLess(amb_q, amb_n)
         self.assertLess(thr_q, thr_n)
         self.assertGreaterEqual(thr_q, 0.004)
+
+    def test_pilotos_python_window_is_treated_as_self(self) -> None:
+        win = WindowInfo(hwnd=123, pid=99999, exe_name="python.exe", title="PilotOS", bounds=(0, 0, 800, 600))
+        self.assertTrue(is_self_window(win, self_pid=1))
 
 
 if __name__ == "__main__":

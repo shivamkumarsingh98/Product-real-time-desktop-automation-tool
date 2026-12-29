@@ -253,6 +253,11 @@ def log_voice_event(
 
 
 def main(argv: list[str] | None = None) -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(prog="deskpilot-voice", description="100% Offline Local Voice Control")
     parser.add_argument("--test-mic", action="store_true", help="Record 3s from Windows mic and verify audio level")
     parser.add_argument("--wav", default=None, help="Transcribe and run a local WAV file offline")

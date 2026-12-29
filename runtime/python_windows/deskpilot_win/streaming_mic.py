@@ -7,7 +7,8 @@ from dataclasses import dataclass
 
 from deskpilot_engine.speech import is_voiced_pcm16, pcm16_rms
 
-from .mic_winmm import record_pcm16
+from .mic_winmm import WinmmMicStream, record_pcm16
+from .win32_types import is_windows
 
 SAMPLE_RATE = 16_000
 
@@ -119,6 +120,29 @@ def record_utterance_streaming(
     )
     seg = StreamingSegmenter(cfg)
     elapsed = 0.0
+    if is_windows():
+        try:
+            with WinmmMicStream(chunk_seconds=cfg.chunk_seconds, sample_rate=sample_rate) as stream:
+                while elapsed < cfg.max_wait_seconds:
+                    chunk = stream.read_chunk()
+                    if not chunk:
+                        elapsed += cfg.chunk_seconds
+                        continue
+                    elapsed += cfg.chunk_seconds
+                    utterance = seg.feed_chunk(chunk)
+                    if utterance is not None:
+                        if stats_out is not None:
+                            stats_out["max_rms"] = seg.max_rms_seen
+                            stats_out["noise_floor"] = seg.noise_floor
+                            stats_out["threshold"] = seg.effective_threshold()
+                        return utterance
+            if stats_out is not None:
+                stats_out["max_rms"] = seg.max_rms_seen
+                stats_out["noise_floor"] = seg.noise_floor
+                stats_out["threshold"] = seg.effective_threshold()
+            return b""
+        except Exception:
+            pass
     while elapsed < cfg.max_wait_seconds:
         chunk = record_pcm16(cfg.chunk_seconds, sample_rate=sample_rate)
         elapsed += cfg.chunk_seconds

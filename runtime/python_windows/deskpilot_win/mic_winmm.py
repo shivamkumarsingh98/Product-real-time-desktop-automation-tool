@@ -122,3 +122,136 @@ def record_pcm16(seconds: float = 4.0, *, sample_rate: int = 16_000, channels: i
         winmm.waveInReset(h_wave)
         winmm.waveInUnprepareHeader(h_wave, ctypes.byref(hdr), ctypes.sizeof(WAVEHDR))
         winmm.waveInClose(h_wave)
+
+
+class WinmmMicStream:
+    """Continuous ring-buffered winmm microphone stream (zero open/close gaps per chunk).
+
+    Avoids Intel Smart Sound / Windows DSP ramp-up muting that occurs when calling
+    waveInOpen/waveInClose every 0.3s.
+    """
+
+    def __init__(
+        self,
+        *,
+        chunk_seconds: float = 0.25,
+        sample_rate: int = 16_000,
+        channels: int = 1,
+        num_buffers: int = 4,
+    ) -> None:
+        if not is_windows():
+            raise RuntimeError("winmm microphone capture is only available on Windows")
+        if mic_device_count() < 1:
+            raise RuntimeError("no Windows recording microphone detected")
+        self._chunk_seconds = chunk_seconds
+        self._sample_rate = sample_rate
+        self._winmm = ctypes.windll.winmm  # type: ignore[attr-defined]
+        block_align = channels * 2
+        self._buf_len = max(block_align, int(sample_rate * block_align * chunk_seconds))
+        self._num_buffers = max(2, num_buffers)
+        self._wfx = WAVEFORMATEX(
+            wFormatTag=WAVE_FORMAT_PCM,
+            nChannels=channels,
+            nSamplesPerSec=sample_rate,
+            nAvgBytesPerSec=sample_rate * block_align,
+            nBlockAlign=block_align,
+            wBitsPerSample=16,
+            cbSize=0,
+        )
+        self._h_wave = wintypes.HANDLE()
+        self._raw_bufs: list[ctypes.Array[ctypes.c_char]] = []
+        self._hdrs: list[WAVEHDR] = []
+        self._idx = 0
+        self._closed = True
+
+    def start(self) -> None:
+        if not self._closed:
+            return
+        rc = self._winmm.waveInOpen(
+            ctypes.byref(self._h_wave),
+            WAVE_MAPPER,
+            ctypes.byref(self._wfx),
+            0,
+            0,
+            CALLBACK_NULL,
+        )
+        if rc != MMSYSERR_NOERROR:
+            raise RuntimeError(f"waveInOpen failed with MMRESULT={rc}")
+        self._raw_bufs = []
+        self._hdrs = []
+        self._closed = False
+        try:
+            for _ in range(self._num_buffers):
+                raw_buf = ctypes.create_string_buffer(self._buf_len)
+                hdr = WAVEHDR(
+                    lpData=ctypes.cast(raw_buf, ctypes.c_char_p),
+                    dwBufferLength=self._buf_len,
+                    dwBytesRecorded=0,
+                    dwUser=0,
+                    dwFlags=0,
+                    dwLoops=0,
+                    lpNext=None,
+                    reserved=0,
+                )
+                rc = self._winmm.waveInPrepareHeader(self._h_wave, ctypes.byref(hdr), ctypes.sizeof(WAVEHDR))
+                if rc != MMSYSERR_NOERROR:
+                    raise RuntimeError(f"waveInPrepareHeader failed with MMRESULT={rc}")
+                rc = self._winmm.waveInAddBuffer(self._h_wave, ctypes.byref(hdr), ctypes.sizeof(WAVEHDR))
+                if rc != MMSYSERR_NOERROR:
+                    self._winmm.waveInUnprepareHeader(self._h_wave, ctypes.byref(hdr), ctypes.sizeof(WAVEHDR))
+                    raise RuntimeError(f"waveInAddBuffer failed with MMRESULT={rc}")
+                self._raw_bufs.append(raw_buf)
+                self._hdrs.append(hdr)
+            rc = self._winmm.waveInStart(self._h_wave)
+            if rc != MMSYSERR_NOERROR:
+                raise RuntimeError(f"waveInStart failed with MMRESULT={rc}")
+            self._idx = 0
+        except Exception:
+            self.close()
+            raise
+
+    def read_chunk(self, timeout_s: float = 2.0) -> bytes:
+        if self._closed:
+            raise RuntimeError("WinmmMicStream is not open")
+        idx = self._idx
+        hdr = self._hdrs[idx]
+        raw_buf = self._raw_bufs[idx]
+        deadline = time.monotonic() + max(timeout_s, self._chunk_seconds + 0.5)
+        while not (hdr.dwFlags & WHDR_DONE) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if not (hdr.dwFlags & WHDR_DONE):
+            return b""
+        recorded = min(self._buf_len, int(hdr.dwBytesRecorded))
+        data = raw_buf.raw[:recorded]
+        hdr.dwBytesRecorded = 0
+        hdr.dwFlags &= ~WHDR_DONE
+        self._winmm.waveInAddBuffer(self._h_wave, ctypes.byref(hdr), ctypes.sizeof(WAVEHDR))
+        self._idx = (idx + 1) % self._num_buffers
+        return data
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._winmm.waveInStop(self._h_wave)
+            self._winmm.waveInReset(self._h_wave)
+            for hdr in self._hdrs:
+                try:
+                    self._winmm.waveInUnprepareHeader(self._h_wave, ctypes.byref(hdr), ctypes.sizeof(WAVEHDR))
+                except Exception:
+                    pass
+        finally:
+            try:
+                self._winmm.waveInClose(self._h_wave)
+            except Exception:
+                pass
+            self._hdrs.clear()
+            self._raw_bufs.clear()
+
+    def __enter__(self) -> "WinmmMicStream":
+        self.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
