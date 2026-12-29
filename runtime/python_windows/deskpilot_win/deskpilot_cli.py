@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import platform
+import socket
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -40,6 +43,103 @@ from .win32_types import is_windows
 
 DEFAULT_PROVIDER = "openai-compatible:openai/gpt-oss-120b"
 DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
+LOCK_FILE = CONFIG_FILE.parent / "deskpilot.lock"
+
+
+def pick_free_port(host: str = "127.0.0.1", preferred: int = 9420) -> int:
+    """Return `preferred` when available, otherwise let the OS assign a free ephemeral port."""
+    if preferred > 0:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind((host, preferred))
+                return preferred
+            except OSError:
+                pass
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((host, 0))
+        return int(sock.getsockname()[1])
+
+
+def kill_process_tree(pid: int) -> None:
+    """Terminate a process AND all of its children (prevents orphan deskpilot_engine on Windows)."""
+    if pid <= 0:
+        return
+    if is_windows():
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return
+        except Exception:
+            pass
+    try:
+        os.kill(pid, 15)
+    except OSError:
+        pass
+
+
+class SingleInstanceLock:
+    """Non-blocking OS file lock so only one DeskPilot runtime runs at a time."""
+
+    def __init__(self, lock_path: Path | None = None) -> None:
+        self.path = lock_path or LOCK_FILE
+        self._fh: object | None = None
+
+    def acquire(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fh = self.path.open("a+b")
+        try:
+            fh.seek(0)
+            if fh.tell() == 0 and self.path.stat().st_size == 0:
+                fh.write(b"1")
+                fh.flush()
+            fh.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self._fh = fh
+            return True
+        except OSError:
+            fh.close()
+            return False
+
+    def release(self) -> None:
+        fh = self._fh
+        if fh is None:
+            return
+        self._fh = None
+        try:
+            fh.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            fh.close()
+        except OSError:
+            pass
+
+    def __enter__(self) -> "SingleInstanceLock":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.release()
 
 
 def cmd_doctor() -> int:
@@ -150,6 +250,36 @@ def cmd_report(*, send: bool = False) -> int:
 
 def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = True) -> int:
     logger = get_app_logger()
+    runtime_kind = "frozen" if getattr(sys, "frozen", False) else "source"
+    session_id = uuid.uuid4().hex[:8]
+    lock = SingleInstanceLock()
+    if not lock.acquire():
+        msg = "DeskPilot pehle se chal raha hai (already running)."
+        logger.warning("single_instance_blocked session_id=%s ver=%s runtime=%s", session_id, CURRENT_VERSION, runtime_kind)
+        print(msg, file=sys.stderr, flush=True)
+        return 1
+    try:
+        return _cmd_run_locked(
+            logger=logger,
+            runtime_kind=runtime_kind,
+            session_id=session_id,
+            port=port,
+            mode=mode,
+            approve_close=approve_close,
+        )
+    finally:
+        lock.release()
+
+
+def _cmd_run_locked(
+    *,
+    logger: object,
+    runtime_kind: str,
+    session_id: str,
+    port: int,
+    mode: str,
+    approve_close: bool,
+) -> int:
     cfg = load_config()
     token = get_or_create_owner_token()
     provider = str(cfg.get("provider") or DEFAULT_PROVIDER)
@@ -160,7 +290,21 @@ def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = Tr
     default_stt = "groq-whisper" if (key_name == "groq" and api_key) else "faster-whisper"
     stt_backend = str(cfg.get("stt_backend") or default_stt)
     vad_threshold = str(cfg.get("vad_threshold") or "0.005")
-    logger.info("cmd_run provider=%s stt=%s port=%s mode=%s vad=%s", provider, stt_backend, port, mode, vad_threshold)
+    chosen_port = pick_free_port("127.0.0.1", preferred=port)
+    if chosen_port != port and port > 0:
+        logger.warning("port_reassigned requested=%s assigned=%s session_id=%s", port, chosen_port, session_id)
+        print(f"Port {port} busy — switched to free port {chosen_port}.", flush=True)
+    logger.info(
+        "session_start id=%s ver=%s runtime=%s provider=%s stt=%s port=%s mode=%s vad=%s",
+        session_id,
+        CURRENT_VERSION,
+        runtime_kind,
+        provider,
+        stt_backend,
+        chosen_port,
+        mode,
+        vad_threshold,
+    )
 
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
@@ -185,9 +329,11 @@ def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = Tr
         "--vad-threshold",
         vad_threshold,
         "--port",
-        str(port),
+        str(chosen_port),
         "--mode",
         mode,
+        "--session-id",
+        session_id,
         "--yes",
         "--speak",
     ]
@@ -198,14 +344,14 @@ def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = Tr
     engine_argv = [
         "--serve",
         "--port",
-        str(port),
+        str(chosen_port),
         "--no-vision",
         "--provider",
         provider,
     ]
-    print(f"Starting DeskPilot engine (provider={provider}, port={port})...")
+    print(f"Starting DeskPilot engine (provider={provider}, port={chosen_port})...", flush=True)
 
-    # When frozen with PyInstaller, run engine inside a background thread so no external Python is required.
+    # When frozen with PyInstaller, run engine inside a daemon thread so no external Python is required.
     if getattr(sys, "frozen", False):
         os.environ.update(
             {
@@ -221,25 +367,43 @@ def cmd_run(*, port: int = 9420, mode: str = "control", approve_close: bool = Tr
         from deskpilot_engine.cli import main as engine_main
         from .voice_runner import main as voice_main
 
-        t = threading.Thread(target=engine_main, args=(engine_argv,), daemon=True)
+        def _engine_target() -> None:
+            try:
+                engine_main(engine_argv)
+            except Exception as exc:
+                logger.error("engine_crash id=%s err=%s", session_id, exc)
+                print(f"engine_error={exc}", file=sys.stderr, flush=True)
+
+        t = threading.Thread(target=_engine_target, daemon=True)
         t.start()
         time.sleep(1.0)
         return int(voice_main(voice_argv))
 
-    engine_proc = subprocess.Popen([sys.executable, "-m", "deskpilot_engine", *engine_argv], env=env)
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    engine_proc = subprocess.Popen(
+        [sys.executable, "-m", "deskpilot_engine", *engine_argv],
+        env=env,
+        creationflags=creation_flags,
+    )
+
+    def _cleanup_engine() -> None:
+        if engine_proc.poll() is None:
+            kill_process_tree(engine_proc.pid)
+
+    atexit.register(_cleanup_engine)
     try:
         time.sleep(1.2)
         if engine_proc.poll() is not None:
-            print("Engine exited unexpectedly during startup.", file=sys.stderr)
+            logger.error("engine_exit_startup id=%s rc=%s port=%s", session_id, engine_proc.returncode, chosen_port)
+            print("Engine exited unexpectedly during startup.", file=sys.stderr, flush=True)
             return engine_proc.returncode or 1
         return subprocess.call([sys.executable, "-m", "deskpilot_win.voice_runner", *voice_argv], env=env)
     finally:
-        if engine_proc.poll() is None:
-            engine_proc.terminate()
-            try:
-                engine_proc.wait(timeout=3.0)
-            except subprocess.TimeoutExpired:
-                engine_proc.kill()
+        _cleanup_engine()
+        try:
+            atexit.unregister(_cleanup_engine)
+        except Exception:
+            pass
 
 
 def cmd_update() -> int:
@@ -305,22 +469,33 @@ def cmd_ui(*, port: int = 9420, mode: str = "control", auto_start: bool = False)
                                 on_msg(s.split("=", 1)[1].split(" ", 1)[0])
                         elif s.startswith("agent_says="):
                             on_msg(s.split("=", 1)[1].strip())
-                        elif "'status': 'error'" in s:
+                        elif (
+                            "'status': 'error'" in s
+                            or s.startswith("local_stt_error=")
+                            or s.startswith("engine_error=")
+                            or "already running" in s
+                        ):
                             on_state("error")
+                            on_msg(s[:80])
 
         threading.Thread(target=_pump, daemon=True).start()
 
     def _stop() -> None:
         proc = active_proc[0]
         if proc is not None and proc.poll() is None:
-            proc.terminate()
-            active_proc[0] = None
+            kill_process_tree(proc.pid)
+        active_proc[0] = None
+
+    atexit.register(_stop)
 
     def _open_settings() -> None:
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         subprocess.Popen(_sub_cmd("dashboard"), creationflags=creation_flags)
 
-    return launch_pill_app(_start, _stop, settings_fn=_open_settings, auto_start=auto_start)
+    try:
+        return launch_pill_app(_start, _stop, settings_fn=_open_settings, auto_start=auto_start)
+    finally:
+        _stop()
 
 
 def cmd_dashboard(*, port: int = 9420, mode: str = "control") -> int:

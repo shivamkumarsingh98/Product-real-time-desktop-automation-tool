@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 import uuid
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 from deskpilot_engine.speech.local_stt import LocalSttError
 
 GROQ_TRANSCRIPTION_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+_KEY_SCRUB_RE = re.compile(r"gsk_[A-Za-z0-9_-]{8,}")
 
 
 def build_groq_multipart(
@@ -75,7 +77,14 @@ class GroqWhisperSTT:
             with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
-            raise LocalSttError(f"Groq Whisper returned HTTP {exc.code}") from exc
+            detail = ""
+            try:
+                body_txt = exc.read().decode("utf-8", errors="replace").strip()
+                detail = _KEY_SCRUB_RE.sub("[REDACTED]", body_txt)[:160]
+            except Exception:
+                pass
+            suffix = f": {detail}" if detail else ""
+            raise LocalSttError(f"Groq Whisper returned HTTP {exc.code}{suffix}") from exc
         except Exception as exc:
             raise LocalSttError(f"Groq Whisper request failed: {exc}") from exc
         try:

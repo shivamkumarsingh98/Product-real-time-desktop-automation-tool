@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 import wave
 import webbrowser
 from pathlib import Path
@@ -204,7 +205,25 @@ def is_hallucinated_transcript(text: str, *, max_words: int = 15) -> bool:
     return False
 
 
-def log_voice_event(*, heard: str, rms: float, rc: int, agent_reply: str = "") -> None:
+_RETRY_STOPWORDS = frozenset({"the", "a", "an", "to", "in", "on", "of", "for", "and", "or", "is", "it", "please", "now"})
+
+
+def is_retry_command(prev_text: str, prev_ts: float, cur_text: str, cur_ts: float, *, window_s: float = 10.0) -> bool:
+    """Detect implicit retries: user repeating or expanding a command within ~10 seconds."""
+    if not prev_text or cur_ts - prev_ts > window_s or cur_ts < prev_ts:
+        return False
+    p_norm = " ".join(prev_text.lower().strip(" .!?").split())
+    c_norm = " ".join(cur_text.lower().strip(" .!?").split())
+    if not p_norm or not c_norm:
+        return False
+    if p_norm == c_norm:
+        return True
+    p_words = {w.strip(".,!?;:\"'") for w in p_norm.split() if w.strip(".,!?;:\"'") and w not in _RETRY_STOPWORDS}
+    c_words = {w.strip(".,!?;:\"'") for w in c_norm.split() if w.strip(".,!?;:\"'") and w not in _RETRY_STOPWORDS}
+    return bool(p_words and c_words and (p_words & c_words))
+
+
+def log_voice_event(*, heard: str, rms: float, rc: int, agent_reply: str = "", retry: bool = False) -> None:
     """Append local-only voice command outcome metadata (gitignored JSONL) to spot failure hotspots."""
     try:
         log_path = ROOT / "evals" / "results" / "voice_events.jsonl"
@@ -214,6 +233,7 @@ def log_voice_event(*, heard: str, rms: float, rc: int, agent_reply: str = "") -
             "heard": heard,
             "rms": round(rms, 4),
             "rc": rc,
+            "retry": retry,
             "reply": agent_reply[:160],
         }
         with log_path.open("a", encoding="utf-8") as fh:
@@ -240,6 +260,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--approve-close", action="store_true", help="Auto-approve graceful close_app (WM_CLOSE) without [y/N]")
     parser.add_argument("--hands-free", action="store_true", help="Keep listening continuously without pressing Enter")
     parser.add_argument("--stream-vad", action="store_true", help="Use silence-endpointed streaming recording (no mid-sentence cut)")
+    parser.add_argument("--session-id", default="", help="Optional correlation id for app.log entries")
     parser.add_argument("--speak", action="store_true", help="Enable free offline Windows TTS reply")
     parser.add_argument("--loop", action="store_true", help="Keep taking voice commands until stop/Ctrl+C")
     args = parser.parse_args(argv)
@@ -270,6 +291,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         cached_stt = FasterWhisperLocalSTT(model_size=args.model, language=args.language or None)
     warm_uia: UiaBridge | None = UiaBridge() if is_windows() else None
+    app_log = get_app_logger()
+    session_id = args.session_id.strip() or uuid.uuid4().hex[:8]
+    prev_cmd_text = ""
+    prev_cmd_ts = 0.0
     last_agent_question = ""
     last_question_ts = 0.0
 
@@ -283,13 +308,26 @@ def main(argv: list[str] | None = None) -> int:
             wav_bytes = wav_path.read_bytes()
             with wave.open(str(wav_path), "rb") as wf:
                 pcm = wf.readframes(wf.getnframes())
+            rms = pcm16_rms(pcm)
         else:
             if args.loop and not args.hands_free:
                 input("Press Enter and speak your command (Ctrl+C to quit)... ")
             if args.stream_vad:
                 print("Listening (streaming VAD)...", flush=True)
-                pcm = record_utterance_streaming(vad_threshold=args.vad_threshold)
+                vad_stats: dict[str, float] = {}
+                pcm = record_utterance_streaming(
+                    vad_threshold=args.vad_threshold,
+                    adaptive=True,
+                    stats_out=vad_stats,
+                )
                 if not pcm:
+                    app_log.info(
+                        "vad_idle id=%s max_rms=%.4f noise_floor=%.4f threshold=%.4f",
+                        session_id,
+                        vad_stats.get("max_rms", 0.0),
+                        vad_stats.get("noise_floor", 0.0),
+                        vad_stats.get("threshold", args.vad_threshold),
+                    )
                     continue
                 rms = pcm16_rms(pcm)
             else:
@@ -313,7 +351,14 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 text = cached_stt.transcribe_wav(wav_bytes)
         except LocalSttError as exc:
-            print(f"local_stt_error={exc}", file=sys.stderr)
+            err_msg = str(exc).replace("\n", " ")[:180]
+            print(f"local_stt_error={err_msg}", file=sys.stderr, flush=True)
+            app_log.error("stt_error id=%s backend=%s rms=%.4f err=%s", session_id, args.backend, rms, err_msg)
+            log_voice_event(heard="", rms=rms, rc=1, agent_reply=f"stt_error:{err_msg[:80]}")
+            is_fatal_auth = "HTTP 401" in err_msg or "DESKPILOT_API_KEY is required" in err_msg
+            if args.hands_free and not args.wav and not is_fatal_auth:
+                time.sleep(1.0)
+                continue
             return 1
         stt_ms = round((time.monotonic() - t_stt0) * 1000.0)
 
@@ -326,26 +371,43 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             continue
         if isinstance(cached_stt, FasterWhisperLocalSTT) and is_low_confidence_stt(avg_lp, no_speech_p):
-            print("ignored_low_confidence=true")
+            print("ignored_low_confidence=true", flush=True)
+            app_log.info("cmd_done id=%s status=filtered reason=low_confidence heard=%r rms=%.4f stt_ms=%d", session_id, text[:80], rms, stt_ms)
             log_voice_event(heard=text[:120], rms=rms, rc=2, agent_reply="low_confidence_filtered")
             if not args.loop and not args.hands_free:
                 return 0
             continue
         if is_hallucinated_transcript(text):
-            print("ignored_hallucination=true (repeated or too many words for clip)")
+            print("ignored_hallucination=true (repeated or too many words for clip)", flush=True)
+            app_log.info("cmd_done id=%s status=filtered reason=hallucination heard=%r rms=%.4f stt_ms=%d", session_id, text[:80], rms, stt_ms)
             log_voice_event(heard=text[:120], rms=rms, rc=2, agent_reply="hallucination_filtered")
             if not args.loop and not args.hands_free:
                 return 0
             continue
         if not is_actionable_command(text):
-            print("ignored_non_command=true")
+            print("ignored_non_command=true", flush=True)
+            app_log.info("cmd_done id=%s status=filtered reason=non_command heard=%r rms=%.4f stt_ms=%d", session_id, text[:80], rms, stt_ms)
             log_voice_event(heard=text[:120], rms=rms, rc=2, agent_reply="non_command_filtered")
             if not args.loop and not args.hands_free:
                 return 0
             continue
-        get_app_logger().info("heard=%r rms=%.4f lp=%.2f ns=%.2f", text, rms, avg_lp, no_speech_p)
+        now_ts = time.monotonic()
+        is_retry = is_retry_command(prev_cmd_text, prev_cmd_ts, text, now_ts)
+        prev_cmd_text = text
+        prev_cmd_ts = now_ts
+        app_log.info(
+            "heard=%r id=%s rms=%.4f lp=%.2f ns=%.2f stt_ms=%d retry=%s",
+            text,
+            session_id,
+            rms,
+            avg_lp,
+            no_speech_p,
+            stt_ms,
+            str(is_retry).lower(),
+        )
         if is_stop_command(text):
-            print("voice_stop=detected")
+            print("voice_stop=detected", flush=True)
+            app_log.info("cmd_done id=%s status=ok reason=voice_stop rc=0 stt_ms=%d", session_id, stt_ms)
             if args.speak:
                 speak_offline_windows("Stopped.")
             return 0
@@ -353,8 +415,16 @@ def main(argv: list[str] | None = None) -> int:
         # Deterministic local tools: ShowWindow (minimize/maximize/restore) & yt-dlp YouTube play.
         handled, detail = _try_direct_windows_tool(text)
         if handled:
-            print(f"direct_tool={detail} stt_ms={stt_ms}")
-            log_voice_event(heard=text, rms=rms, rc=0, agent_reply=detail)
+            print(f"direct_tool={detail} stt_ms={stt_ms}", flush=True)
+            app_log.info(
+                "cmd_done id=%s status=ok source=direct_tool rc=0 stt_ms=%d session_ms=0 total_ms=%d retry=%s detail=%s",
+                session_id,
+                stt_ms,
+                stt_ms,
+                str(is_retry).lower(),
+                detail,
+            )
+            log_voice_event(heard=text, rms=rms, rc=0, agent_reply=detail, retry=is_retry)
             if args.speak:
                 speak_offline_windows("Done.")
             if (not args.loop and not args.hands_free) or args.wav:
@@ -415,8 +485,20 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         sess_ms = round((time.monotonic() - t_sess0) * 1000.0)
-        print(f"timing stt_ms={stt_ms} session_ms={sess_ms} total_ms={stt_ms + sess_ms}")
-        log_voice_event(heard=text, rms=rms, rc=rc, agent_reply=last_reply)
+        total_ms = stt_ms + sess_ms
+        status_label = "ok" if rc == 0 else "error"
+        print(f"timing stt_ms={stt_ms} session_ms={sess_ms} total_ms={total_ms}", flush=True)
+        app_log.info(
+            "cmd_done id=%s status=%s rc=%d stt_ms=%d session_ms=%d total_ms=%d retry=%s",
+            session_id,
+            status_label,
+            rc,
+            stt_ms,
+            sess_ms,
+            total_ms,
+            str(is_retry).lower(),
+        )
+        log_voice_event(heard=text, rms=rms, rc=rc, agent_reply=last_reply, retry=is_retry)
         if args.speak and not spoke_reply:
             if rc == 0:
                 speak_offline_windows("Done.", blocking=True)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import collections
 from dataclasses import dataclass
 
-from deskpilot_engine.speech import is_voiced_pcm16
+from deskpilot_engine.speech import is_voiced_pcm16, pcm16_rms
 
 from .mic_winmm import record_pcm16
 
@@ -20,10 +20,13 @@ class StreamingUtteranceConfig:
     max_utterance_seconds: float = 8.0
     max_wait_seconds: float = 20.0
     vad_threshold: float = 0.008
+    adaptive: bool = True
+    noise_floor_multiplier: float = 2.2
+    max_adaptive_threshold: float = 0.030
 
 
 class StreamingSegmenter:
-    """Pure state-machine utterance segmenter (easy to unit test without a microphone)."""
+    """Pure state-machine utterance segmenter with adaptive room-noise floor tracking."""
 
     def __init__(self, config: StreamingUtteranceConfig) -> None:
         self._cfg = config
@@ -32,10 +35,26 @@ class StreamingSegmenter:
         self._speaking = False
         self._speech_s = 0.0
         self._silence_s = 0.0
+        self.noise_floor: float = max(0.001, config.vad_threshold * 0.5)
+        self.last_rms: float = 0.0
+        self.max_rms_seen: float = 0.0
+
+    def effective_threshold(self) -> float:
+        if not self._cfg.adaptive:
+            return self._cfg.vad_threshold
+        dyn = self.noise_floor * self._cfg.noise_floor_multiplier
+        return min(self._cfg.max_adaptive_threshold, max(self._cfg.vad_threshold, dyn))
 
     def feed_chunk(self, pcm: bytes) -> bytes | None:
-        voiced = is_voiced_pcm16(pcm, threshold=self._cfg.vad_threshold)
+        rms = pcm16_rms(pcm)
+        self.last_rms = rms
+        if rms > self.max_rms_seen:
+            self.max_rms_seen = rms
+        thresh = self.effective_threshold()
+        voiced = rms >= thresh
         if not self._speaking:
+            if self._cfg.adaptive and not voiced:
+                self.noise_floor = min(0.020, 0.85 * self.noise_floor + 0.15 * rms)
             self._pre_roll.append(pcm)
             if voiced:
                 self._speaking = True
@@ -70,8 +89,10 @@ def record_utterance_streaming(
     end_silence_seconds: float = 0.75,
     max_wait_seconds: float = 20.0,
     sample_rate: int = SAMPLE_RATE,
+    adaptive: bool = True,
+    stats_out: dict[str, float] | None = None,
 ) -> bytes:
-    """Record one complete spoken utterance using chunked silence endpointing (no fixed cutoff)."""
+    """Record one complete spoken utterance using adaptive silence endpointing (no fixed cutoff)."""
     cfg = StreamingUtteranceConfig(
         chunk_seconds=0.30,
         pre_roll_chunks=2,
@@ -79,6 +100,7 @@ def record_utterance_streaming(
         max_utterance_seconds=max_utterance_seconds,
         max_wait_seconds=max_wait_seconds,
         vad_threshold=vad_threshold,
+        adaptive=adaptive,
     )
     seg = StreamingSegmenter(cfg)
     elapsed = 0.0
@@ -87,5 +109,13 @@ def record_utterance_streaming(
         elapsed += cfg.chunk_seconds
         utterance = seg.feed_chunk(chunk)
         if utterance is not None:
+            if stats_out is not None:
+                stats_out["max_rms"] = seg.max_rms_seen
+                stats_out["noise_floor"] = seg.noise_floor
+                stats_out["threshold"] = seg.effective_threshold()
             return utterance
+    if stats_out is not None:
+        stats_out["max_rms"] = seg.max_rms_seen
+        stats_out["noise_floor"] = seg.noise_floor
+        stats_out["threshold"] = seg.effective_threshold()
     return b""
