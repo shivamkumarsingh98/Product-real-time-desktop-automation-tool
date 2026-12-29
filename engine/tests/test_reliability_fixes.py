@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import socket
 import struct
 import sys
@@ -17,10 +18,11 @@ sys.path.insert(0, str(ROOT / "runtime" / "python_windows"))
 sys.path.insert(0, str(ROOT / "engine" / "src"))
 
 from deskpilot_engine.speech.local_stt import LocalSttError
-from deskpilot_win.deskpilot_cli import SingleInstanceLock, pick_free_port
+from deskpilot_win.app_logging import EVENTS_FILE, LOG_DIR
+from deskpilot_win.deskpilot_cli import SingleInstanceLock, pick_free_port, wait_for_port
 from deskpilot_win.groq_stt import GroqWhisperSTT
-from deskpilot_win.streaming_mic import StreamingSegmenter, StreamingUtteranceConfig
-from deskpilot_win.voice_runner import is_retry_command
+from deskpilot_win.streaming_mic import StreamingSegmenter, StreamingUtteranceConfig, calibrate_ambient_floor
+from deskpilot_win.voice_runner import is_retry_command, log_voice_event
 
 
 def _pcm16_tone(amp: int, samples: int = 1600) -> bytes:
@@ -99,6 +101,42 @@ class ReliabilityFixTests(unittest.TestCase):
         self.assertIn("HTTP 401", msg)
         self.assertIn("[REDACTED]", msg)
         self.assertNotIn("SECRET1234567890", msg)
+
+    def test_wait_for_port_detects_listening_socket(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            port = srv.getsockname()[1]
+            self.assertTrue(wait_for_port("127.0.0.1", port, timeout_s=1.0))
+
+    def test_events_file_lives_under_user_log_dir_and_logs_error_code(self) -> None:
+        self.assertEqual(EVENTS_FILE.parent, LOG_DIR)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "voice_events.jsonl"
+            log_voice_event(
+                heard="open test",
+                rms=0.0123,
+                rc=1,
+                error_code="stt_error",
+                agent_reply="timeout",
+                retry=True,
+                events_path=target,
+            )
+            data = json.loads(target.read_text(encoding="utf-8").strip())
+            self.assertEqual(data["error_code"], "stt_error")
+            self.assertTrue(data["retry"])
+            self.assertEqual(data["rc"], 1)
+
+    def test_calibrate_ambient_floor_scales_with_room_noise(self) -> None:
+        quiet_pcm = _pcm16_tone(100)  # ~0.0031 RMS
+        noisy_pcm = _pcm16_tone(200)  # ~0.0061 RMS
+        with mock.patch("deskpilot_win.streaming_mic.record_pcm16", return_value=quiet_pcm):
+            amb_q, thr_q = calibrate_ambient_floor(seconds=0.5)
+        with mock.patch("deskpilot_win.streaming_mic.record_pcm16", return_value=noisy_pcm):
+            amb_n, thr_n = calibrate_ambient_floor(seconds=0.5)
+        self.assertLess(amb_q, amb_n)
+        self.assertLess(thr_q, thr_n)
+        self.assertGreaterEqual(thr_q, 0.004)
 
 
 if __name__ == "__main__":

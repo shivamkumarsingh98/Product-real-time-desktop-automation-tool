@@ -31,11 +31,11 @@ from deskpilot_engine.speech import (
     pcm16_rms,
 )
 
-from .app_logging import get_app_logger
+from .app_logging import EVENTS_FILE, get_app_logger
 from .groq_stt import GroqWhisperSTT
 from .mic_winmm import encode_wav_pcm16, mic_device_count, record_pcm16
 from .runner import run_session
-from .streaming_mic import record_utterance_streaming
+from .streaming_mic import calibrate_ambient_floor, record_utterance_streaming
 from .tools import (
     OfficeComError,
     YouTubeResolveError,
@@ -223,10 +223,19 @@ def is_retry_command(prev_text: str, prev_ts: float, cur_text: str, cur_ts: floa
     return bool(p_words and c_words and (p_words & c_words))
 
 
-def log_voice_event(*, heard: str, rms: float, rc: int, agent_reply: str = "", retry: bool = False) -> None:
-    """Append local-only voice command outcome metadata (gitignored JSONL) to spot failure hotspots."""
+def log_voice_event(
+    *,
+    heard: str,
+    rms: float,
+    rc: int,
+    agent_reply: str = "",
+    retry: bool = False,
+    error_code: str = "",
+    events_path: Path | None = None,
+) -> None:
+    """Append local-only voice command outcome metadata into ~/.deskpilot/logs/voice_events.jsonl."""
     try:
-        log_path = ROOT / "evals" / "results" / "voice_events.jsonl"
+        log_path = events_path or EVENTS_FILE
         log_path.parent.mkdir(parents=True, exist_ok=True)
         entry = {
             "ts": round(time.time(), 2),
@@ -234,6 +243,7 @@ def log_voice_event(*, heard: str, rms: float, rc: int, agent_reply: str = "", r
             "rms": round(rms, 4),
             "rc": rc,
             "retry": retry,
+            "error_code": error_code,
             "reply": agent_reply[:160],
         }
         with log_path.open("a", encoding="utf-8") as fh:
@@ -297,6 +307,16 @@ def main(argv: list[str] | None = None) -> int:
     prev_cmd_ts = 0.0
     last_agent_question = ""
     last_question_ts = 0.0
+    effective_vad = args.vad_threshold
+    if args.stream_vad and not args.wav and is_windows():
+        try:
+            amb_rms, cal_vad = calibrate_ambient_floor(seconds=1.0)
+            if cal_vad > 0:
+                effective_vad = cal_vad
+                app_log.info("vad_calibrated id=%s ambient_rms=%.4f threshold=%.4f", session_id, amb_rms, effective_vad)
+                print(f"mic_calibrated ambient_rms={amb_rms:.4f} threshold={effective_vad:.4f}", flush=True)
+        except Exception as exc:
+            app_log.warning("vad_calibration_failed id=%s err=%s", session_id, exc)
 
     try:
       while True:
@@ -316,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("Listening (streaming VAD)...", flush=True)
                 vad_stats: dict[str, float] = {}
                 pcm = record_utterance_streaming(
-                    vad_threshold=args.vad_threshold,
+                    vad_threshold=effective_vad,
                     adaptive=True,
                     stats_out=vad_stats,
                 )
@@ -326,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
                         session_id,
                         vad_stats.get("max_rms", 0.0),
                         vad_stats.get("noise_floor", 0.0),
-                        vad_stats.get("threshold", args.vad_threshold),
+                        vad_stats.get("threshold", effective_vad),
                     )
                     continue
                 rms = pcm16_rms(pcm)
@@ -354,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
             err_msg = str(exc).replace("\n", " ")[:180]
             print(f"local_stt_error={err_msg}", file=sys.stderr, flush=True)
             app_log.error("stt_error id=%s backend=%s rms=%.4f err=%s", session_id, args.backend, rms, err_msg)
-            log_voice_event(heard="", rms=rms, rc=1, agent_reply=f"stt_error:{err_msg[:80]}")
+            log_voice_event(heard="", rms=rms, rc=1, error_code="stt_error", agent_reply=f"stt_error:{err_msg[:80]}")
             is_fatal_auth = "HTTP 401" in err_msg or "DESKPILOT_API_KEY is required" in err_msg
             if args.hands_free and not args.wav and not is_fatal_auth:
                 time.sleep(1.0)
@@ -372,22 +392,22 @@ def main(argv: list[str] | None = None) -> int:
             continue
         if isinstance(cached_stt, FasterWhisperLocalSTT) and is_low_confidence_stt(avg_lp, no_speech_p):
             print("ignored_low_confidence=true", flush=True)
-            app_log.info("cmd_done id=%s status=filtered reason=low_confidence heard=%r rms=%.4f stt_ms=%d", session_id, text[:80], rms, stt_ms)
-            log_voice_event(heard=text[:120], rms=rms, rc=2, agent_reply="low_confidence_filtered")
+            app_log.info("cmd_done id=%s status=filtered error_code=low_confidence heard=%r rms=%.4f stt_ms=%d", session_id, text[:80], rms, stt_ms)
+            log_voice_event(heard=text[:120], rms=rms, rc=2, error_code="low_confidence", agent_reply="low_confidence_filtered")
             if not args.loop and not args.hands_free:
                 return 0
             continue
         if is_hallucinated_transcript(text):
             print("ignored_hallucination=true (repeated or too many words for clip)", flush=True)
-            app_log.info("cmd_done id=%s status=filtered reason=hallucination heard=%r rms=%.4f stt_ms=%d", session_id, text[:80], rms, stt_ms)
-            log_voice_event(heard=text[:120], rms=rms, rc=2, agent_reply="hallucination_filtered")
+            app_log.info("cmd_done id=%s status=filtered error_code=hallucination heard=%r rms=%.4f stt_ms=%d", session_id, text[:80], rms, stt_ms)
+            log_voice_event(heard=text[:120], rms=rms, rc=2, error_code="hallucination", agent_reply="hallucination_filtered")
             if not args.loop and not args.hands_free:
                 return 0
             continue
         if not is_actionable_command(text):
             print("ignored_non_command=true", flush=True)
-            app_log.info("cmd_done id=%s status=filtered reason=non_command heard=%r rms=%.4f stt_ms=%d", session_id, text[:80], rms, stt_ms)
-            log_voice_event(heard=text[:120], rms=rms, rc=2, agent_reply="non_command_filtered")
+            app_log.info("cmd_done id=%s status=filtered error_code=non_command heard=%r rms=%.4f stt_ms=%d", session_id, text[:80], rms, stt_ms)
+            log_voice_event(heard=text[:120], rms=rms, rc=2, error_code="non_command", agent_reply="non_command_filtered")
             if not args.loop and not args.hands_free:
                 return 0
             continue

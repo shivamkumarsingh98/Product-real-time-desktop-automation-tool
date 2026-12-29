@@ -10,6 +10,7 @@ from .vault import CONFIG_DIR
 
 LOG_DIR = CONFIG_DIR / "logs"
 LOG_FILE = LOG_DIR / "app.log"
+EVENTS_FILE = LOG_DIR / "voice_events.jsonl"
 
 
 def get_app_logger(name: str = "deskpilot", *, log_path: Path | None = None) -> logging.Logger:

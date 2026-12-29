@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "engine" / "src"))
 
-from .app_logging import LOG_FILE, get_app_logger
+from .app_logging import EVENTS_FILE, LOG_FILE, get_app_logger
 from .dashboard_ui import DashboardUI
 from .floating_pill import launch_pill_app
 from .mic_winmm import mic_device_count, record_pcm16
@@ -231,13 +231,24 @@ def cmd_setup() -> int:
     return 0
 
 
+def wait_for_port(host: str, port: int, *, timeout_s: float = 5.0, poll_s: float = 0.05) -> bool:
+    """Poll until a loopback TCP port accepts connections or timeout expires."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=0.25):
+                return True
+        except OSError:
+            time.sleep(poll_s)
+    return False
+
+
 def cmd_report(*, send: bool = False) -> int:
     import webbrowser
 
-    events_path = ROOT / "evals" / "results" / "voice_events.jsonl"
-    report = build_redacted_last_failure_report(events_path)
+    report = build_redacted_last_failure_report(EVENTS_FILE)
     if report is None:
-        print("No failed voice event found locally.")
+        print(f"No failed voice event found locally ({EVENTS_FILE}).")
         return 0
     print("=== Redacted Last Failure Report (Preview) ===")
     print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -376,7 +387,10 @@ def _cmd_run_locked(
 
         t = threading.Thread(target=_engine_target, daemon=True)
         t.start()
-        time.sleep(1.0)
+        if not wait_for_port("127.0.0.1", chosen_port, timeout_s=5.0):
+            logger.error("engine_not_ready id=%s port=%s", session_id, chosen_port)
+            print("Engine did not become ready in time.", file=sys.stderr, flush=True)
+            return 1
         return int(voice_main(voice_argv))
 
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -392,8 +406,7 @@ def _cmd_run_locked(
 
     atexit.register(_cleanup_engine)
     try:
-        time.sleep(1.2)
-        if engine_proc.poll() is not None:
+        if not wait_for_port("127.0.0.1", chosen_port, timeout_s=5.0) or engine_proc.poll() is not None:
             logger.error("engine_exit_startup id=%s rc=%s port=%s", session_id, engine_proc.returncode, chosen_port)
             print("Engine exited unexpectedly during startup.", file=sys.stderr, flush=True)
             return engine_proc.returncode or 1
@@ -421,6 +434,19 @@ def cmd_update() -> int:
 
 def cmd_ui(*, port: int = 9420, mode: str = "control", auto_start: bool = False) -> int:
     """Launch the frameless floating DeskPilot pill UI (no terminal required)."""
+    ui_lock = SingleInstanceLock(CONFIG_FILE.parent / "deskpilot-ui.lock")
+    if not ui_lock.acquire():
+        msg = "DeskPilot Pill pehle se chal raha hai (already running)."
+        get_app_logger().warning("single_instance_blocked target=ui")
+        print(msg, file=sys.stderr, flush=True)
+        return 1
+    try:
+        return _cmd_ui_locked(port=port, mode=mode, auto_start=auto_start)
+    finally:
+        ui_lock.release()
+
+
+def _cmd_ui_locked(*, port: int = 9420, mode: str = "control", auto_start: bool = False) -> int:
     active_proc: list[subprocess.Popen[bytes] | None] = [None]
 
     def _sub_cmd(sub: str) -> list[str]:
@@ -500,11 +526,21 @@ def cmd_ui(*, port: int = 9420, mode: str = "control", auto_start: bool = False)
 
 def cmd_dashboard(*, port: int = 9420, mode: str = "control") -> int:
     """Open the Settings & Launcher GUI; clicking Start Voice Control hides it and opens the top pill."""
+    dash_lock = SingleInstanceLock(CONFIG_FILE.parent / "deskpilot-dashboard.lock")
+    if not dash_lock.acquire():
+        msg = "DeskPilot Dashboard pehle se khula hua hai (already running)."
+        get_app_logger().warning("single_instance_blocked target=dashboard")
+        print(msg, file=sys.stderr, flush=True)
+        return 1
 
     def _launch_pill() -> None:
+        dash_lock.release()
         cmd_ui(port=port, mode=mode, auto_start=True)
 
-    return DashboardUI(on_start_voice=_launch_pill).run()
+    try:
+        return DashboardUI(on_start_voice=_launch_pill).run()
+    finally:
+        dash_lock.release()
 
 
 def main(argv: list[str] | None = None) -> int:

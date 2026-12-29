@@ -82,6 +82,21 @@ class StreamingSegmenter:
         return None
 
 
+def calibrate_ambient_floor(
+    *,
+    seconds: float = 1.0,
+    sample_rate: int = SAMPLE_RATE,
+    multiplier: float = 2.2,
+    min_threshold: float = 0.004,
+    max_threshold: float = 0.025,
+) -> tuple[float, float]:
+    """Measure ~1s of ambient room noise at startup; returns (ambient_rms, recommended_threshold)."""
+    pcm = record_pcm16(seconds, sample_rate=sample_rate)
+    ambient = pcm16_rms(pcm) if pcm else 0.0
+    threshold = max(min_threshold, min(max_threshold, ambient * multiplier))
+    return round(ambient, 4), round(threshold, 4)
+
+
 def record_utterance_streaming(
     *,
     vad_threshold: float = 0.008,
