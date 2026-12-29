@@ -10,6 +10,7 @@ from tkinter import messagebox, ttk
 from typing import Callable
 
 from .app_logging import LOG_FILE
+from .updater import CURRENT_VERSION
 from .vault import load_config, retrieve_api_key, save_config, store_api_key
 
 PROVIDER_OPTIONS: list[tuple[str, str, str, str]] = [
@@ -168,6 +169,10 @@ class DashboardUI:
         self._stt_var = tk.StringVar()
         self._key_entry: tk.Entry | None = None
         self._key_status_lbl: tk.Label | None = None
+        self._log_text: tk.Text | None = None
+        self._log_meta_lbl: tk.Label | None = None
+        self._log_latest_only = tk.BooleanVar(value=True)
+        self._log_after_id: str | None = None
         self._nav_buttons: dict[str, tk.Button] = {}
 
         self._init_vars()
@@ -227,11 +232,11 @@ class DashboardUI:
 
         tk.Frame(self._sidebar, bg=BORDER_SUBTLE, height=1).pack(fill="x", padx=18, pady=14)
 
-        tk.Button(
+        logs_btn = tk.Button(
             self._sidebar,
             text="☰   View Logs",
             anchor="w",
-            command=self._open_logs,
+            command=lambda: self._show_page("logs"),
             bg=SIDEBAR_BG,
             fg=TEXT_MUTED,
             activebackground=SIDEBAR_ACTIVE,
@@ -242,7 +247,9 @@ class DashboardUI:
             padx=14,
             pady=7,
             cursor="hand2",
-        ).pack(fill="x", padx=12, pady=1)
+        )
+        logs_btn.pack(fill="x", padx=12, pady=1)
+        self._nav_buttons["logs"] = logs_btn
 
         # Bottom compact status + circular launcher icon (replaces boxy "Open Floating Pill" button)
         bottom = tk.Frame(self._sidebar, bg=SIDEBAR_BG)
@@ -278,10 +285,18 @@ class DashboardUI:
         self._refresh_sidebar_status()
 
     def _clear_main(self) -> None:
+        if self._log_after_id is not None:
+            try:
+                self.root.after_cancel(self._log_after_id)
+            except Exception:
+                pass
+            self._log_after_id = None
         for child in self._main.winfo_children():
             child.destroy()
         self._key_entry = None
         self._key_status_lbl = None
+        self._log_text = None
+        self._log_meta_lbl = None
 
     def _show_page(self, page: str) -> None:
         self._active_page = page
@@ -289,14 +304,16 @@ class DashboardUI:
             is_active = key == page
             btn.configure(
                 bg=SIDEBAR_ACTIVE if is_active else SIDEBAR_BG,
-                fg=TEXT_PRIMARY if is_active else TEXT_SECONDARY,
-                font=("Segoe UI", 10, "bold" if is_active else "normal"),
+                fg=TEXT_PRIMARY if is_active else (TEXT_MUTED if key == "logs" else TEXT_SECONDARY),
+                font=("Segoe UI", 10 if key != "logs" else 9, "bold" if is_active else "normal"),
             )
         self._clear_main()
         if page == "settings":
             self._render_settings_page()
         elif page == "billing":
             self._render_billing_page()
+        elif page == "logs":
+            self._render_logs_page()
         else:
             self._render_home_page()
 
@@ -592,7 +609,175 @@ class DashboardUI:
         _label, _spec, _base, key_name = self._selected_provider()
         webbrowser.open(BILLING_URLS.get(key_name, BILLING_URLS["groq"]))
 
-    def _open_logs(self) -> None:
+    def _render_logs_page(self) -> None:
+        wrap = tk.Frame(self._main, bg=CANVAS_BG)
+        wrap.pack(fill="both", expand=True, padx=32, pady=24)
+
+        header = tk.Frame(wrap, bg=CANVAS_BG)
+        header.pack(fill="x")
+        tk.Label(header, text="Activity Logs", bg=CANVAS_BG, fg=TEXT_PRIMARY, font=("Segoe UI", 20, "bold")).pack(
+            side="left"
+        )
+        tk.Label(
+            header,
+            text=f"v{CURRENT_VERSION}",
+            bg=CANVAS_BG,
+            fg=TEXT_MUTED,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left", padx=(10, 0), pady=(6, 0))
+
+        self._log_meta_lbl = tk.Label(
+            wrap,
+            text="Live view of PilotOS voice, mic calibration, and error events.",
+            bg=CANVAS_BG,
+            fg=TEXT_MUTED,
+            font=("Segoe UI", 9),
+        )
+        self._log_meta_lbl.pack(anchor="w", pady=(2, 12))
+
+        toolbar = tk.Frame(wrap, bg=CANVAS_BG)
+        toolbar.pack(fill="x", pady=(0, 10))
+        tk.Checkbutton(
+            toolbar,
+            text="Latest session only",
+            variable=self._log_latest_only,
+            command=self._refresh_logs_view,
+            bg=CANVAS_BG,
+            fg=TEXT_SECONDARY,
+            activebackground=CANVAS_BG,
+            selectcolor=CARD_BG,
+            font=("Segoe UI", 9),
+        ).pack(side="left")
+
+        for txt, cmd, bg_c, hover_c, fg_c, border_c in (
+            ("Open File", self._open_logs_external, SIDEBAR_BG, SIDEBAR_ACTIVE, TEXT_PRIMARY, BORDER_SUBTLE),
+            ("Clear", self._clear_logs_file, SIDEBAR_BG, "#FEE2E2", "#B91C1C", BORDER_SUBTLE),
+            ("Copy", self._copy_logs_view, SIDEBAR_BG, SIDEBAR_ACTIVE, TEXT_PRIMARY, BORDER_SUBTLE),
+            ("↻ Refresh", self._refresh_logs_view, DARK, DARK_HOVER, "#FFFFFF", None),
+        ):
+            _PillButton(
+                toolbar,
+                text=txt,
+                command=cmd,
+                width=88,
+                height=32,
+                bg=bg_c,
+                hover_bg=hover_c,
+                fg=fg_c,
+                border=border_c,
+                parent_bg=CANVAS_BG,
+                radius=9,
+                font=("Segoe UI", 8, "bold"),
+            ).pack(side="right", padx=(6, 0))
+
+        viewer_wrap = tk.Frame(
+            wrap,
+            bg="#0F172A",
+            highlightbackground=BORDER_SUBTLE,
+            highlightthickness=1,
+        )
+        viewer_wrap.pack(fill="both", expand=True)
+
+        scroll = tk.Scrollbar(viewer_wrap)
+        scroll.pack(side="right", fill="y")
+
+        txt_widget = tk.Text(
+            viewer_wrap,
+            bg="#0F172A",
+            fg="#CBD5E1",
+            insertbackground="#FFFFFF",
+            font=("Consolas", 9),
+            relief="flat",
+            wrap="word",
+            padx=12,
+            pady=10,
+            yscrollcommand=scroll.set,
+            state="disabled",
+        )
+        txt_widget.pack(fill="both", expand=True)
+        scroll.config(command=txt_widget.yview)
+
+        txt_widget.tag_config("ok", foreground="#34D399")
+        txt_widget.tag_config("warn", foreground="#FBBF24")
+        txt_widget.tag_config("err", foreground="#F87171")
+        txt_widget.tag_config("info", foreground="#94A3B8")
+        txt_widget.tag_config("accent", foreground="#A78BFA")
+
+        self._log_text = txt_widget
+        self._refresh_logs_view()
+        self._schedule_log_poll()
+
+    def _schedule_log_poll(self) -> None:
+        if self._active_page != "logs" or self._log_text is None:
+            return
+        self._log_after_id = self.root.after(2000, self._poll_logs)
+
+    def _poll_logs(self) -> None:
+        self._refresh_logs_view()
+        self._schedule_log_poll()
+
+    def _read_display_log_lines(self) -> list[str]:
+        if not LOG_FILE.exists():
+            return ["No logs yet. Click Start Voice to begin."]
+        raw = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+        if not raw:
+            return ["Log file is empty."]
+        if self._log_latest_only.get():
+            start_idx = 0
+            for i in range(len(raw) - 1, -1, -1):
+                line = raw[i]
+                if "INFO session_start " in line or "INFO cmd_run " in line:
+                    start_idx = i
+                    break
+            return raw[start_idx:][-200:]
+        return raw[-250:]
+
+    def _refresh_logs_view(self) -> None:
+        if self._log_text is None:
+            return
+        lines = self._read_display_log_lines()
+        at_bottom = self._log_text.yview()[1] >= 0.98
+        self._log_text.config(state="normal")
+        self._log_text.delete("1.0", "end")
+        for line in lines:
+            low = line.lower()
+            if any(k in low for k in ("error", "traceback", "winerror", "oserror", "exception", "crash")):
+                tag = "err"
+            elif any(k in low for k in ("warning", "vad_idle", "filtered", "port_reassigned", "already running", "blocked")):
+                tag = "warn"
+            elif any(k in low for k in ("session_start", "mic_calibrated", "listening on ws://")):
+                tag = "accent"
+            elif any(k in low for k in ("heard=", "status=ok", "direct_tool=", "action_exec=")):
+                tag = "ok"
+            else:
+                tag = "info"
+            self._log_text.insert("end", line + "\n", tag)
+        self._log_text.config(state="disabled")
+        if at_bottom:
+            self._log_text.see("end")
+        if self._log_meta_lbl is not None:
+            scope = "latest session" if self._log_latest_only.get() else "recent history"
+            self._log_meta_lbl.config(text=f"Showing {len(lines)} lines ({scope}) · {LOG_FILE}")
+
+    def _copy_logs_view(self) -> None:
+        lines = self._read_display_log_lines()
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append("\n".join(lines[-80:]))
+            if self._log_meta_lbl is not None:
+                self._log_meta_lbl.config(text="Copied latest logs to clipboard.")
+        except Exception:
+            pass
+
+    def _clear_logs_file(self) -> None:
+        try:
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            LOG_FILE.write_text("", encoding="utf-8")
+        except Exception:
+            pass
+        self._refresh_logs_view()
+
+    def _open_logs_external(self) -> None:
         LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         if not LOG_FILE.exists():
             LOG_FILE.write_text("PilotOS log initialized.\n", encoding="utf-8")
@@ -603,6 +788,9 @@ class DashboardUI:
                 subprocess.Popen(["xdg-open", str(LOG_FILE)])
         except Exception:
             pass
+
+    def _open_logs(self) -> None:
+        self._show_page("logs")
 
     def _start_and_hide(self) -> None:
         _label, spec, base_url, _key_name = self._selected_provider()

@@ -9,7 +9,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-CURRENT_VERSION = "0.3.0"
+CURRENT_VERSION = "0.3.1"
 DEFAULT_REPO = "shivamkumarsingh98/Product-real-time-desktop-automation-tool"
 _VER_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 

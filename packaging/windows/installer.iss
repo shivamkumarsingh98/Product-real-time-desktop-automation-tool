@@ -2,7 +2,7 @@
 ; Compile with Inno Setup Compiler (ISCC): iscc packaging\windows\installer.iss
 
 #define MyAppName "DeskPilot"
-#define MyAppVersion "0.3.0"
+#define MyAppVersion "0.3.1"
 #define MyAppPublisher "DeskPilot"
 #define MyAppExeName "deskpilot.exe"
 
